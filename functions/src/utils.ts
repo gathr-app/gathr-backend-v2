@@ -28,3 +28,7 @@ export const assertLoggedIn:
   }
   return auth;
 };
+
+export const secondsSince1970: () => number = () => (
+  Math.floor(Date.now() / 1000)
+);
