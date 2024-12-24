@@ -1,11 +1,12 @@
+import * as admin from "firebase-admin";
+admin.initializeApp();
+
 import * as instagramFuncs from "./instagram";
 import * as userFuncs from "./user";
-
-import * as admin from "firebase-admin";
-
-admin.initializeApp();
+import * as orgFuncs from "./org";
 
 module.exports = {
   ...instagramFuncs,
   ...userFuncs,
+  ...orgFuncs,
 };

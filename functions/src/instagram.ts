@@ -2,20 +2,43 @@ import * as funcsV1 from "firebase-functions/v1";
 import {
   assertAllKeys,
   assertLoggedIn,
-  constants,
   secondsSince1970,
-} from "./utils";
-import {Auth, getAuth, ListUsersResult} from "firebase-admin/auth";
+  auth,
+  firestore,
+  storage} from "./utils";
+import {Auth, ListUsersResult} from "firebase-admin/auth";
 import {onSchedule} from "firebase-functions/scheduler";
 import {UserRecord} from "firebase-functions/v1/auth";
 import {warn} from "firebase-functions/logger";
 import {onCall} from "firebase-functions/https";
+import {instagram} from "./constants";
 
 /*
 Custom Claims reference:
 ig: string - Long lived instagram access token
 ie: number - Number of seconds after the Unix epoch before it expires
 */
+
+const setIgProfileMappingsFromToken = async (tok: string) => {
+  const profileUrl = `https://graph.instagram.com/v20.0/me?fields=user_id,username,name,profile_picture_url,biography&access_token=${tok}`;
+  const resp = await fetch(profileUrl, {method: "GET"});
+  const respJson = await resp.json();
+  if (respJson.user_id) {
+    const imageResp = await fetch(respJson.profile_picture_url);
+    const imageBuffer = Buffer.from(await imageResp.arrayBuffer());
+    const storagePath = `profilePics/${respJson.user_id}`;
+    const bucket = storage.bucket();
+    const file = bucket.file(storagePath);
+    await Promise.all([
+      firestore.collection("igProfileMappings").doc(respJson.user_id).set({
+        username: respJson.username,
+        name: respJson.name ?? null,
+        bio: respJson.biography ?? null,
+      }),
+      file.save(imageBuffer),
+    ]);
+  }
+};
 
 export const instagramExchangeToken = funcsV1.runWith({
   secrets: ["INSTAGRAM_APP_SECRET"],
@@ -32,10 +55,10 @@ export const instagramExchangeToken = funcsV1.runWith({
   const tokenUrl = "https://api.instagram.com/oauth/access_token";
 
   const formData = new FormData();
-  formData.append("client_id", constants.INSTAGRAM_CLIENT_ID);
+  formData.append("client_id", instagram.INSTAGRAM_CLIENT_ID);
   formData.append("client_secret", process.env.INSTAGRAM_APP_SECRET);
   formData.append("grant_type", "authorization_code");
-  formData.append("redirect_uri", constants.INSTAGRAM_REDIRECT_URI);
+  formData.append("redirect_uri", instagram.INSTAGRAM_REDIRECT_URI);
   formData.append("code", String(data.code));
   const response = await fetch(tokenUrl, {
     method: "POST",
@@ -52,8 +75,6 @@ export const instagramExchangeToken = funcsV1.runWith({
     `&client_secret=${process.env.INSTAGRAM_APP_SECRET}` +
     `&access_token=${authData.access_token}`;
 
-  funcsV1.logger.warn(longLivedTokenUrl);
-
   const longLivedResponse = await fetch(longLivedTokenUrl, {
     method: "GET",
   });
@@ -62,17 +83,19 @@ export const instagramExchangeToken = funcsV1.runWith({
   const expiresIn = longLivedData?.expires_in;
   let isFirstTime = true;
   if (tok && expiresIn) {
-    const auth = getAuth();
     const currentUser = await auth.getUser(authObj.uid);
     const currentClaims = currentUser.customClaims ?? {};
     if (Object.keys(currentClaims).length > 0) {
       isFirstTime = false;
     }
-    await auth.setCustomUserClaims(authObj.uid, {
-      ...currentClaims,
-      ig: tok,
-      ie: secondsSince1970() + expiresIn,
-    });
+    await Promise.all([
+      auth.setCustomUserClaims(authObj.uid, {
+        ...currentClaims,
+        ig: tok,
+        ie: secondsSince1970() + expiresIn,
+      }),
+      setIgProfileMappingsFromToken(tok),
+    ]);
   }
   return {
     isFirstTime,
@@ -111,7 +134,6 @@ const userCronHelper = async (auth: Auth, user: UserRecord) => {
 
 export const refreshInstagram = onSchedule("0 21 * * *", async () => {
   const batchSize = 100;
-  const auth = getAuth();
   let keepListingUsers = true;
   let nextPageToken: string | undefined = undefined;
   while (keepListingUsers) {
@@ -131,7 +153,6 @@ export const refreshInstagram = onSchedule("0 21 * * *", async () => {
 
 export const unlinkInstagram = onCall(async (req) => {
   const authObj = assertLoggedIn(req.auth);
-  const auth = getAuth();
   const user = await auth.getUser(authObj.uid);
   const currentClaims = user.customClaims;
   if (currentClaims === undefined) {

@@ -29,5 +29,9 @@ module.exports = {
     "quotes": ["error", "double"],
     "import/no-unresolved": 0,
     "indent": ["error", 2],
+    "max-len": 0,
+    "@typescript-eslint/ban-ts-comment": ["error", {
+      "ts-ignore": false,
+    }],
   },
 };

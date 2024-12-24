@@ -1,8 +1,7 @@
 import * as funcsV1 from "firebase-functions/v1";
-import {getFirestore} from "firebase-admin/firestore";
+import {firestore} from "./utils";
 
 export const userOnCreate = funcsV1.auth.user().onCreate((user) => {
-  const firestore = getFirestore();
   firestore.collection("users").doc(user.uid).create({
     totalRsvps: 0,
   });

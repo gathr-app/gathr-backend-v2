@@ -1,34 +1,64 @@
-import {HttpsError} from "firebase-functions/v2/https";
 import {AuthData} from "firebase-functions/tasks";
+import * as admin from "firebase-admin";
+import {HttpsError, FunctionsErrorCode} from "firebase-functions/https";
 
-export const constants = {
-  INSTAGRAM_CLIENT_ID: "1289896682181359",
-  INSTAGRAM_REDIRECT_URI: "https://getgathr.app/oauth",
+
+export const firestore = admin.firestore();
+export const auth = admin.auth();
+export const storage = admin.storage();
+
+const httpsError = (code: FunctionsErrorCode, message: string): HttpsError => {
+  return new HttpsError(code, message);
 };
 
 export const assertAllKeys:
   (obj: object | null | undefined, keys: string[]) => void = (obj, keys) => {
     if (obj === null || obj === undefined) {
-      throw new Error("Object is null or undefined");
+      throw httpsError("invalid-argument", "Object is null or undefined");
     }
     for (const key of keys) {
       if (!(key in obj)) {
-        throw new Error(`Missing required key: ${key}`);
+        throw httpsError("invalid-argument", `Missing required key: ${key}`);
       }
     }
   };
 
 export const assertLoggedIn:
-(auth: AuthData | undefined) => AuthData = (auth) => {
-  if (!auth) {
-    throw new HttpsError(
-      "unauthenticated",
-      "You have to be signed in to view this resource",
-    );
-  }
-  return auth;
-};
+  (auth: AuthData | undefined) => AuthData = (auth) => {
+    if (!auth) {
+      throw httpsError(
+        "unauthenticated",
+        "You have to be signed in to view this resource",
+      );
+    }
+    return auth;
+  };
 
 export const secondsSince1970: () => number = () => (
   Math.floor(Date.now() / 1000)
 );
+
+export const validateArg = (
+  arg: unknown,
+  key: string,
+  validator: (arg: unknown) => boolean
+): void => {
+  if (!validator(arg)) {
+    throw httpsError("invalid-argument", `Validation failed for input ${key}: ${arg}`);
+  }
+};
+
+export const getUserId = async (authObj: AuthData): Promise<string> => {
+  const user = await auth.getUser(authObj.uid);
+  const tok = user.customClaims?.ig;
+  if (!tok) {
+    throw httpsError("unauthenticated", "No IG token found");
+  }
+  const igUrl = `https://graph.instagram.com/v20.0/me?fields=user_id&access_token=${tok}`;
+  const response = await fetch(igUrl, {method: "GET"});
+  const respJson = await response.json();
+  if (respJson.user_id === undefined) {
+    throw httpsError("permission-denied", "Could not find user ID associated with token");
+  }
+  return respJson.user_id;
+};
