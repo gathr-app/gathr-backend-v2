@@ -5,7 +5,8 @@ import {
   secondsSince1970,
   auth,
   firestore,
-  storage} from "./utils";
+  storage,
+  getUniversityDomain} from "./utils";
 import {Auth, ListUsersResult} from "firebase-admin/auth";
 import {onSchedule} from "firebase-functions/scheduler";
 import {UserRecord} from "firebase-functions/v1/auth";
@@ -19,7 +20,7 @@ ig: string - Long lived instagram access token
 ie: number - Number of seconds after the Unix epoch before it expires
 */
 
-const setIgProfileMappingsFromToken = async (tok: string) => {
+const setIgProfileMappingsFromToken = async (tok: string, universityDomain: string) => {
   const profileUrl = `https://graph.instagram.com/v20.0/me?fields=user_id,username,name,profile_picture_url,biography&access_token=${tok}`;
   const resp = await fetch(profileUrl, {method: "GET"});
   const respJson = await resp.json();
@@ -34,7 +35,11 @@ const setIgProfileMappingsFromToken = async (tok: string) => {
         username: respJson.username,
         name: respJson.name ?? null,
         bio: respJson.biography ?? null,
+        universityDomain: universityDomain,
       }),
+      firestore.collection("memberLists").doc(respJson.user_id).create({
+        memberList: [],
+      }).catch(() => Promise.resolve()),
       file.save(imageBuffer),
     ]);
   }
@@ -94,7 +99,7 @@ export const instagramExchangeToken = funcsV1.runWith({
         ig: tok,
         ie: secondsSince1970() + expiresIn,
       }),
-      setIgProfileMappingsFromToken(tok),
+      setIgProfileMappingsFromToken(tok, getUniversityDomain(authObj)),
     ]);
   }
   return {

@@ -1,35 +1,63 @@
-import {CallableRequest, HttpsError, onCall} from "firebase-functions/https";
-import {assertAllKeys, assertLoggedIn, validateArg, firestore, storage, getUserId} from "./utils";
+import {CallableRequest, HttpsError, onCall, onRequest} from "firebase-functions/https";
+import {assertAllKeys, assertLoggedIn, validateArg, firestore, storage, getUserId, getUniversityDomain} from "./utils";
 import {allTagsSet} from "./constants";
 import {FieldValue} from "firebase-admin/firestore";
-import {randomUUID} from "crypto";
 import {getDownloadURL} from "firebase-admin/storage";
+
+const imageDownloadHelper = async (imageUrl: string, userId: string, igId: string, idx: number): Promise<string> => {
+  const response = await fetch(imageUrl);
+  if (!response.ok) {
+    throw new HttpsError("invalid-argument", "Failed to fetch image from imageUrl");
+  }
+  const imageBuffer = Buffer.from(await response.arrayBuffer());
+
+  const storagePath = `posts/${userId}/${igId}/${idx}`;
+  const bucket = storage.bucket();
+  const file = bucket.file(storagePath);
+  await file.save(imageBuffer);
+  const downloadUrl = await getDownloadURL(file);
+  return downloadUrl;
+};
 
 const createUpdatePostCommon = async (req: CallableRequest): Promise<{
   igMediaId: string,
   igUserId: string,
   title: string,
   description: string | null,
-  imageUrl: string,
+  imageUrls: string[],
   startDate: number,
   endDate: number,
-  tags: string[]
+  location: string,
+  tags: string[],
+  permalink: string,
+  universityDomain: string,
 }> => {
   const authObj = assertLoggedIn(req.auth);
-  assertAllKeys(req.data, ["igId", "title", "description", "imageUrl", "startDate", "endDate", "tags"]);
+  const universityDomain = getUniversityDomain(authObj);
+  assertAllKeys(req.data, ["igId", "title", "description", "imageUrls", "startDate", "endDate", "location", "tags", "permalink"]);
 
   const igId = String(req.data.igId);
   const title = String(req.data.title);
   const description = req.data.description === null ? null : String(req.data.description);
-  const imageUrl = String(req.data.imageUrl);
+  const imageUrls = req.data.imageUrls as string[];
   const startDate = Number(req.data.startDate);
   const endDate = Number(req.data.endDate);
+  const location = String(req.data.location);
   const tags = req.data.tags as string[];
+  const permalink = String(req.data.permalink);
 
   validateArg(igId, "igId", (arg) => /^\d+$/.test(arg as string));
   validateArg(title, "title", (arg) => (arg as string).length < 100 && (arg as string).length > 0);
-  validateArg(title, "description", (arg) => (arg as string).length < 2000);
-  validateArg(title, "imageUrl", (arg) => (arg as string).length < 200);
+  validateArg(description, "description", (arg) => (arg as string).length < 2000);
+  validateArg(imageUrls, "imageUrls", (arg) => {
+    if (!Array.isArray(arg)) return false;
+    for (const item of arg) {
+      if (typeof item !== "string" || item.length > 500) return false;
+      const url = new URL(item);
+      if (url.protocol !== "https:") return false;
+    }
+    return true;
+  });
   validateArg([startDate, endDate], "dates", (arg) => (arg as number[])[0] < (arg as number[])[1]);
   validateArg(tags, "tags", (arg) => {
     if (!Array.isArray(arg)) return false;
@@ -38,29 +66,34 @@ const createUpdatePostCommon = async (req: CallableRequest): Promise<{
     }
     return true;
   });
+  validateArg(location, "location", (arg) => (arg as string).length < 200);
+  validateArg(permalink, "permalink", (arg) => {
+    if (typeof arg !== "string" || arg.length > 100) return false;
+    const url = new URL(arg);
+    if (url.protocol !== "https:") return false;
+    return true;
+  });
 
   const userId = await getUserId(authObj);
 
-  const response = await fetch(imageUrl);
-  if (!response.ok) {
-    throw new HttpsError("invalid-argument", "Failed to fetch image from imageUrl");
-  }
-  const imageBuffer = Buffer.from(await response.arrayBuffer());
+  const downloadUrlPromises: Promise<string>[] = [];
+  imageUrls.forEach((imageUrl, idx) => {
+    downloadUrlPromises.push(imageDownloadHelper(imageUrl, userId, igId, idx));
+  });
+  const downloadUrls = await Promise.all(downloadUrlPromises);
 
-  const storagePath = `posts/${userId}/${randomUUID()}`;
-  const bucket = storage.bucket();
-  const file = bucket.file(storagePath);
-  await file.save(imageBuffer);
-  const downloadUrl = await getDownloadURL(file);
   return {
     igMediaId: igId,
     igUserId: userId,
     title,
     description,
-    imageUrl: downloadUrl,
+    imageUrls: downloadUrls,
     startDate,
     endDate,
+    location,
     tags,
+    permalink,
+    universityDomain,
   };
 };
 
@@ -70,6 +103,7 @@ export const createPost = onCall(async (req) => {
     ...postPartialData,
     createdAt: FieldValue.serverTimestamp(),
     rsvpCount: 0,
+    iCalSequence: 0,
   });
   return postDoc.id;
 });
@@ -84,7 +118,10 @@ export const updatePost = onCall(async (req) => {
   if (postPartialData.igUserId !== doc.data().igUserId) {
     throw new HttpsError("permission-denied", "Not allowed to access this ID");
   }
-  await firestore.collection("posts").doc(doc.id).update(postPartialData);
+  await firestore.collection("posts").doc(doc.id).update({
+    ...postPartialData,
+    iCalSequence: FieldValue.increment(1),
+  });
   return doc.id;
 });
 
@@ -103,4 +140,15 @@ export const deletePost = onCall(async (req) => {
     throw new HttpsError("permission-denied", "Not allowed to access this ID");
   }
   await firestore.collection("posts").doc(doc.id).delete({exists: true});
+  return doc.id;
 });
+
+export const rsvpWebhook = onRequest(
+  {cors: true},
+  (req, res) => {
+    res.status(200).send({
+      body: req.body,
+      referrer: req.headers.referer,
+    });
+  }
+);

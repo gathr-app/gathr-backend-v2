@@ -1,8 +1,133 @@
 import * as funcsV1 from "firebase-functions/v1";
-import {firestore} from "./utils";
+import {HttpsError, onCall} from "firebase-functions/https";
+
+import {assertAllKeys, assertLoggedIn, firestore, getUniversityDomain, validateArg} from "./utils";
+import {allTagsSet, allMajorsSet} from "./constants";
+import {FieldValue} from "firebase-admin/firestore";
 
 export const userOnCreate = funcsV1.auth.user().onCreate((user) => {
   firestore.collection("users").doc(user.uid).create({
     totalRsvps: 0,
+    gradYear: String(new Date().getFullYear()),
+    major: "Accounting",
+    tags: [],
   });
+});
+
+export const onboardUser = onCall(async (req) => {
+  const authObj = assertLoggedIn(req.auth);
+  assertAllKeys(req.data, ["major", "gradYear", "tags"]);
+  const major = String(req.data.major);
+  const gradYear = String(req.data.gradYear);
+  const tags = req.data.tags as string[];
+  validateArg(tags, "tags", (arg) => {
+    if (!Array.isArray(arg)) return false;
+    for (const item of arg) {
+      if (!allTagsSet.has(item)) return false;
+    }
+    return true;
+  });
+  validateArg(major, "major", (arg) => allMajorsSet.has(arg as string));
+  validateArg(gradYear, "gradYear", (arg) => {
+    const years = Array.from({length: 6}, (_, idx) => String(idx + new Date().getFullYear()));
+    const yearSet = new Set(years);
+    return yearSet.has(arg as string);
+  });
+  await firestore.collection("users").doc(authObj.uid).update({major, gradYear, tags});
+});
+
+export const joinOrg = onCall(async (req) => {
+  const authObj = assertLoggedIn(req.auth);
+  const email = authObj.token.email;
+  if (email === undefined) {
+    throw new HttpsError("internal", "Email undefined");
+  }
+  assertAllKeys(req.data, ["on"]);
+  const on = String(req.data.on);
+  const igDocRef = firestore.collection("igProfileMappings").doc(on);
+  const igDoc = await igDocRef.get();
+  if (!igDoc.exists) {
+    throw new HttpsError("invalid-argument", "Org ID does not exist");
+  }
+  if (igDoc.data()?.universityDomain !== getUniversityDomain(authObj)) {
+    throw new HttpsError("permission-denied", "Cannot join org from another domain");
+  }
+  const memberMappingCollection = firestore.collection("memberMappings");
+  const memberSnapshot = await memberMappingCollection
+    .where("by", "==", email)
+    .where("on", "==", on)
+    .get();
+  if (!memberSnapshot.empty) {
+    throw new HttpsError("invalid-argument", "You have already joined this organization");
+  }
+
+  const batch = firestore.batch();
+  batch.create(
+    memberMappingCollection.doc(),
+    {
+      by: email,
+      on: on,
+    },
+  );
+  batch.update(
+    firestore.collection("users").doc(authObj.token.uid),
+    {joinedCount: FieldValue.increment(1)},
+  );
+  batch.update(
+    igDocRef,
+    {memberCount: FieldValue.increment(1)},
+  );
+  batch.update(
+    firestore.collection("memberLists").doc(on),
+    {memberList: FieldValue.arrayUnion(email)},
+  );
+  await batch.commit();
+});
+
+export const leaveOrg = onCall(async (req) => {
+  const authObj = assertLoggedIn(req.auth);
+  const email = authObj.token.email;
+  if (email === undefined) {
+    throw new HttpsError("internal", "Email undefined");
+  }
+  assertAllKeys(req.data, ["on"]);
+  const on = String(req.data.on);
+  const igDocRef = firestore.collection("igProfileMappings").doc(on);
+  const igDoc = await igDocRef.get();
+  if (!igDoc.exists) {
+    throw new HttpsError("invalid-argument", "Org ID does not exist");
+  }
+  if (igDoc.data()?.universityDomain !== getUniversityDomain(authObj)) {
+    throw new HttpsError("permission-denied", "Cannot leave org from another domain");
+  }
+  const memberMappingCollection = firestore.collection("memberMappings");
+  const memberSnapshot = await memberMappingCollection
+    .where("by", "==", email)
+    .where("on", "==", on)
+    .get();
+  if (memberSnapshot.docs.length > 1) {
+    throw new HttpsError("internal", `Inconsistent member mapping length ${memberSnapshot.docs.length}`);
+  }
+  if (memberSnapshot.empty) {
+    throw new HttpsError("invalid-argument", "You have not yet joined this organization");
+  }
+
+  const batch = firestore.batch();
+  batch.delete(
+    memberSnapshot.docs[0].ref,
+    {exists: true}
+  );
+  batch.update(
+    firestore.collection("users").doc(authObj.token.uid),
+    {joinedCount: FieldValue.increment(-1)},
+  );
+  batch.update(
+    igDocRef,
+    {memberCount: FieldValue.increment(-1)},
+  );
+  batch.update(
+    firestore.collection("memberLists").doc(on),
+    {memberList: FieldValue.arrayRemove(email)},
+  );
+  await batch.commit();
 });

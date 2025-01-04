@@ -62,3 +62,11 @@ export const getUserId = async (authObj: AuthData): Promise<string> => {
   }
   return respJson.user_id;
 };
+
+export const getUniversityDomain = (authObj: AuthData): string => {
+  const email = authObj.token.email;
+  if (!email) {
+    throw httpsError("unauthenticated", "Email not found");
+  }
+  return email.split("@")[1];
+};
