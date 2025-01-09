@@ -1,6 +1,7 @@
 import {AuthData} from "firebase-functions/tasks";
 import * as admin from "firebase-admin";
 import {HttpsError, FunctionsErrorCode} from "firebase-functions/https";
+import * as crypto from "crypto";
 
 
 export const firestore = admin.firestore();
@@ -69,4 +70,41 @@ export const getUniversityDomain = (authObj: AuthData): string => {
     throw httpsError("unauthenticated", "Email not found");
   }
   return email.split("@")[1];
+};
+
+export const generateToken = (payload: object, secret: string): string => {
+  const stringPayload = JSON.stringify(payload);
+  const base64Payload = Buffer.from(stringPayload).toString("base64url");
+  const signature = crypto
+    .createHmac("sha256", secret)
+    .update(base64Payload)
+    .digest("base64url");
+  const tokenObj = {
+    payload: base64Payload,
+    signature: signature,
+  };
+  return Buffer.from(JSON.stringify(tokenObj)).toString("base64url");
+};
+
+export const decodeToken = (token: string, secret: string, expectedKeys: string[]): object => {
+  const tokenString = Buffer.from(token, "base64url").toString();
+  const {payload, signature} = JSON.parse(tokenString);
+  if (!payload || !signature) {
+    throw new Error(`Invalid decoded token: ${tokenString}`);
+  }
+  const expectedSignature = crypto
+    .createHmac("sha256", secret)
+    .update(payload)
+    .digest("base64url");
+  if (signature !== expectedSignature) {
+    throw new Error("Invalid token signature");
+  }
+  const stringPayload = Buffer.from(payload, "base64url").toString();
+  const objPayload = JSON.parse(stringPayload) as object;
+  for (const key of expectedKeys) {
+    if (!Object.prototype.hasOwnProperty.call(objPayload, key)) {
+      throw new Error(`Could not find property: ${key}`);
+    }
+  }
+  return objPayload;
 };

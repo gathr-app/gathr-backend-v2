@@ -1,8 +1,9 @@
 import {CallableRequest, HttpsError, onCall, onRequest} from "firebase-functions/https";
 import {assertAllKeys, assertLoggedIn, validateArg, firestore, storage, getUserId, getUniversityDomain} from "./utils";
-import {allTagsSet} from "./constants";
+import {allMajorsSet, allTagsSet} from "./constants";
 import {FieldValue} from "firebase-admin/firestore";
 import {getDownloadURL} from "firebase-admin/storage";
+import {log} from "firebase-functions/logger";
 
 const imageDownloadHelper = async (imageUrl: string, userId: string, igId: string, idx: number): Promise<string> => {
   const response = await fetch(imageUrl);
@@ -48,7 +49,7 @@ const createUpdatePostCommon = async (req: CallableRequest): Promise<{
 
   validateArg(igId, "igId", (arg) => /^\d+$/.test(arg as string));
   validateArg(title, "title", (arg) => (arg as string).length < 100 && (arg as string).length > 0);
-  validateArg(description, "description", (arg) => (arg as string).length < 2000);
+  validateArg(description, "description", (arg) => arg === null || (arg as string).length < 2000);
   validateArg(imageUrls, "imageUrls", (arg) => {
     if (!Array.isArray(arg)) return false;
     for (const item of arg) {
@@ -104,6 +105,7 @@ export const createPost = onCall(async (req) => {
     createdAt: FieldValue.serverTimestamp(),
     rsvpCount: 0,
     iCalSequence: 0,
+    otherAttendees: [],
   });
   return postDoc.id;
 });
@@ -145,10 +147,61 @@ export const deletePost = onCall(async (req) => {
 
 export const rsvpWebhook = onRequest(
   {cors: true},
-  (req, res) => {
-    res.status(200).send({
-      body: req.body,
-      referrer: req.headers.referer,
+  async (req, res) => {
+    log(req.headers);
+    log(req.body);
+    const senderEmail = req.body.payload?.sender as string | undefined;
+    if (senderEmail === undefined) {
+      throw new Error(`Could not find sender: ${JSON.stringify(req.body)}`);
+    }
+    const bodyCalendar = req.body.payload?.["body-calendar"] as string | undefined;
+    if (bodyCalendar === undefined) {
+      throw new Error(`Could not find ICS: ${JSON.stringify(req.body)}`);
+    }
+    const uidRegex = /UID:([a-zA-Z0-9]{20})@getgathr\.app/;
+    const match = bodyCalendar.match(uidRegex);
+    let uid;
+    if (match && match[1]) {
+      uid = match[1];
+    } else {
+      throw new Error(`Could not find ICS UID: ${JSON.stringify(req.body)}`);
+    }
+    let isAccepted;
+    if (bodyCalendar.includes("PARTSTAT=ACCEPTED")) {
+      isAccepted = true;
+    } else if (bodyCalendar.includes("PARTSTAT=DECLINED")) {
+      isAccepted = false;
+    } else if (bodyCalendar.includes("PARTSTAT=TENTATIVE")) {
+      return;
+    } else {
+      throw new Error(`Could not find ICS PARTSTAT: ${JSON.stringify(req.body)}`);
+    }
+    await firestore.collection("attendances").doc(uid).set({
+      attendance: isAccepted ? FieldValue.arrayUnion(senderEmail) : FieldValue.arrayRemove(senderEmail),
     });
+    res.status(200).send(`${senderEmail} ${isAccepted ? "accepted" : "declined"} ${uid}`);
   }
 );
+
+export const updateOrg = onCall(async (req) => {
+  const authObj = assertLoggedIn(req.auth);
+  assertAllKeys(req.data, ["majors", "tags"]);
+  const majors = req.data.majors as string[];
+  const tags = req.data.tags as string[];
+  validateArg(tags, "tags", (arg) => {
+    if (!Array.isArray(arg)) return false;
+    for (const item of arg) {
+      if (!allTagsSet.has(item)) return false;
+    }
+    return true;
+  });
+  validateArg(majors, "majors", (arg) => {
+    if (!Array.isArray(arg)) return false;
+    for (const item of arg) {
+      if (!allMajorsSet.has(item)) return false;
+    }
+    return true;
+  });
+  const userId = await getUserId(authObj);
+  await firestore.collection("igProfileMappings").doc(userId).update({majors, tags});
+});

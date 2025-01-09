@@ -131,3 +131,20 @@ export const leaveOrg = onCall(async (req) => {
   );
   await batch.commit();
 });
+
+export const addEvent = onCall(async (req) => {
+  const authObj = assertLoggedIn(req.auth);
+  assertAllKeys(req.data, ["iCalUid"]);
+  const email = authObj.token.email;
+  if (email === undefined) {
+    throw new HttpsError("internal", "Undefined email");
+  }
+  const iCalUid = String(req.data.iCalUid);
+  const universityDomain = getUniversityDomain(authObj);
+  const docRef = firestore.collection("posts").doc(iCalUid);
+  const doc = await docRef.get();
+  if (doc.data()?.universityDomain !== universityDomain) {
+    throw new HttpsError("permission-denied", `User ${email} cannot join ${iCalUid}`);
+  }
+  await docRef.update({otherAttendees: FieldValue.arrayUnion(email)});
+});

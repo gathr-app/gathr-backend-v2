@@ -1,4 +1,3 @@
-import * as funcsV1 from "firebase-functions/v1";
 import {
   assertAllKeys,
   assertLoggedIn,
@@ -11,8 +10,9 @@ import {Auth, ListUsersResult} from "firebase-admin/auth";
 import {onSchedule} from "firebase-functions/scheduler";
 import {UserRecord} from "firebase-functions/v1/auth";
 import {warn} from "firebase-functions/logger";
-import {onCall} from "firebase-functions/https";
-import {instagram} from "./constants";
+import {onCall, HttpsError} from "firebase-functions/https";
+import {instagram, INSTAGRAM_APP_SECRET} from "./constants";
+
 
 /*
 Custom Claims reference:
@@ -35,7 +35,7 @@ const setIgProfileMappingsFromToken = async (tok: string, universityDomain: stri
         username: respJson.username,
         name: respJson.name ?? null,
         bio: respJson.biography ?? null,
-        universityDomain: universityDomain,
+        universityDomain: universityDomain, // memberCount, majors, tags need to be defaulted client-side
       }),
       firestore.collection("memberLists").doc(respJson.user_id).create({
         memberList: [],
@@ -45,13 +45,11 @@ const setIgProfileMappingsFromToken = async (tok: string, universityDomain: stri
   }
 };
 
-export const instagramExchangeToken = funcsV1.runWith({
-  secrets: ["INSTAGRAM_APP_SECRET"],
-}).https.onCall(async (data, context) => {
-  const authObj = assertLoggedIn(context.auth);
-  assertAllKeys(data, ["code"]);
+export const instagramExchangeToken = onCall({secrets: [INSTAGRAM_APP_SECRET]}, async (req) => {
+  const authObj = assertLoggedIn(req.auth);
+  assertAllKeys(req.data, ["code"]);
   if (process.env.INSTAGRAM_APP_SECRET === undefined) {
-    throw new funcsV1.https.HttpsError(
+    throw new HttpsError(
       "internal",
       "Undefined Instagram App Secret"
     );
@@ -64,7 +62,7 @@ export const instagramExchangeToken = funcsV1.runWith({
   formData.append("client_secret", process.env.INSTAGRAM_APP_SECRET);
   formData.append("grant_type", "authorization_code");
   formData.append("redirect_uri", instagram.INSTAGRAM_REDIRECT_URI);
-  formData.append("code", String(data.code));
+  formData.append("code", String(req.data.code));
   const response = await fetch(tokenUrl, {
     method: "POST",
     body: formData,

@@ -1,3 +1,7 @@
+import {defineSecret} from "firebase-functions/params";
+
+export const INSTAGRAM_APP_SECRET = defineSecret("INSTAGRAM_APP_SECRET");
+
 export const instagram = {
   INSTAGRAM_CLIENT_ID: "1289896682181359",
   INSTAGRAM_REDIRECT_URI: "https://getgathr.app/oauth/create",
