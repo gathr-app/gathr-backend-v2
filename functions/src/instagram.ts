@@ -12,6 +12,7 @@ import {UserRecord} from "firebase-functions/v1/auth";
 import {warn} from "firebase-functions/logger";
 import {onCall, HttpsError} from "firebase-functions/https";
 import {instagram, INSTAGRAM_APP_SECRET} from "./constants";
+import { FieldValue } from "firebase-admin/firestore";
 
 
 /*
@@ -36,10 +37,14 @@ const setIgProfileMappingsFromToken = async (tok: string, universityDomain: stri
         name: respJson.name ?? null,
         bio: respJson.biography ?? null,
         universityDomain: universityDomain, // memberCount, majors, tags need to be defaulted client-side
-      }),
+      }, {merge: true}),
       firestore.collection("memberLists").doc(respJson.user_id).create({
         memberList: [],
       }).catch(() => Promise.resolve()),
+      firestore.collection("allOrgs").doc("allOrgs").set(
+        { [respJson.username]: respJson.user_id },
+        { merge: true }
+      ),
       file.save(imageBuffer),
     ]);
   }

@@ -3,7 +3,6 @@ import {assertAllKeys, assertLoggedIn, validateArg, firestore, storage, getUserI
 import {allMajorsSet, allTagsSet} from "./constants";
 import {FieldValue} from "firebase-admin/firestore";
 import {getDownloadURL} from "firebase-admin/storage";
-import {log} from "firebase-functions/logger";
 
 const imageDownloadHelper = async (imageUrl: string, userId: string, igId: string, idx: number): Promise<string> => {
   const response = await fetch(imageUrl);
@@ -142,14 +141,32 @@ export const deletePost = onCall(async (req) => {
     throw new HttpsError("permission-denied", "Not allowed to access this ID");
   }
   await firestore.collection("posts").doc(doc.id).delete({exists: true});
+  const batch = firestore.batch();
+  batch.delete(
+    firestore.collection("posts").doc(doc.id),
+    { exists: true },
+  );
+  batch.delete(
+    firestore.collection("attendances").doc(doc.id),
+  );
+  await batch.commit();
   return doc.id;
 });
+
+const rsvpHelper = async (docId: string, email: string | undefined, rsvpStatus: "accepted" | "declined" | "tentative") => {
+  if (email === undefined) {
+    throw new HttpsError("internal", "Email undefined");
+  }
+  await firestore.collection("attendances").doc(docId).set({
+    accepted: rsvpStatus === "accepted" ? FieldValue.arrayUnion(email) : FieldValue.arrayRemove(email),
+    declined: rsvpStatus === "declined" ? FieldValue.arrayUnion(email) : FieldValue.arrayRemove(email),
+    tentative: rsvpStatus === "tentative" ? FieldValue.arrayUnion(email) : FieldValue.arrayRemove(email),
+  }, {merge: true});
+};
 
 export const rsvpWebhook = onRequest(
   {cors: true},
   async (req, res) => {
-    log(req.headers);
-    log(req.body);
     const senderEmail = req.body.payload?.sender as string | undefined;
     if (senderEmail === undefined) {
       throw new Error(`Could not find sender: ${JSON.stringify(req.body)}`);
@@ -166,22 +183,40 @@ export const rsvpWebhook = onRequest(
     } else {
       throw new Error(`Could not find ICS UID: ${JSON.stringify(req.body)}`);
     }
-    let isAccepted;
+    let rsvpStatus: "accepted" | "declined" | "tentative";
     if (bodyCalendar.includes("PARTSTAT=ACCEPTED")) {
-      isAccepted = true;
+      rsvpStatus = "accepted";
     } else if (bodyCalendar.includes("PARTSTAT=DECLINED")) {
-      isAccepted = false;
+      rsvpStatus = "declined";
     } else if (bodyCalendar.includes("PARTSTAT=TENTATIVE")) {
-      return;
+      rsvpStatus = "tentative";
     } else {
       throw new Error(`Could not find ICS PARTSTAT: ${JSON.stringify(req.body)}`);
     }
-    await firestore.collection("attendances").doc(uid).set({
-      attendance: isAccepted ? FieldValue.arrayUnion(senderEmail) : FieldValue.arrayRemove(senderEmail),
-    });
-    res.status(200).send(`${senderEmail} ${isAccepted ? "accepted" : "declined"} ${uid}`);
+    await rsvpHelper(uid, senderEmail, rsvpStatus);
+    res.status(200).send(`${senderEmail} status: ${rsvpStatus} for ${uid}`);
   }
 );
+
+export const rsvpManual = onCall(async (req) => {
+  const authObj = assertLoggedIn(req.auth);
+  assertAllKeys(req.data, ["docId", "rsvpStatus"]);
+  const docId = String(req.data.docId);
+  const rsvpStatus_ = String(req.data.rsvpStatus);
+  if (!(["accepted", "declined", "tentative"]).includes(rsvpStatus_)) {
+    throw new HttpsError("invalid-argument", `Invalid RSVP Status ${rsvpStatus_}`);
+  }
+  const doc = await firestore.collection("posts").doc(docId).get();
+  const data = doc.data();
+  if (data === undefined) {
+    throw new HttpsError("invalid-argument", "Post does not exist. It may have been deleted.");
+  }
+  if (data.universityDomain !== getUniversityDomain(authObj)) {
+    throw new HttpsError("permission-denied", "Not allowed to access this university");
+  }
+  const rsvpStatus = rsvpStatus_ as "accepted" | "declined" | "tentative";
+  await rsvpHelper(docId, authObj.token.email, rsvpStatus);
+});
 
 export const updateOrg = onCall(async (req) => {
   const authObj = assertLoggedIn(req.auth);
