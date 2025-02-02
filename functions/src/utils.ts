@@ -2,9 +2,10 @@ import {AuthData} from "firebase-functions/tasks";
 import * as admin from "firebase-admin";
 import {HttpsError, FunctionsErrorCode} from "firebase-functions/https";
 import * as crypto from "crypto";
-
+import {BaseMessage} from "firebase-admin/lib/messaging/messaging-api";
 
 export const firestore = admin.firestore();
+export const messaging = admin.messaging();
 export const auth = admin.auth();
 export const storage = admin.storage();
 
@@ -55,7 +56,7 @@ export const getUserId = async (authObj: AuthData): Promise<string> => {
   if (!tok) {
     throw httpsError("unauthenticated", "No IG token found");
   }
-  const igUrl = `https://graph.instagram.com/v20.0/me?fields=user_id&access_token=${tok}`;
+  const igUrl = `https://graph.instagram.com/v22.0/me?fields=user_id&access_token=${tok}`;
   const response = await fetch(igUrl, {method: "GET"});
   const respJson = await response.json();
   if (respJson.user_id === undefined) {
@@ -107,4 +108,18 @@ export const decodeToken = (token: string, secret: string, expectedKeys: string[
     }
   }
   return objPayload;
+};
+
+export const sendPushNotifToUid = async (uid: string, message: BaseMessage): Promise<boolean> => {
+  try {
+    const snapshot = await firestore.collection("fcmTokens").where("user", "==", uid).get();
+    const tokens = snapshot.docs.map((doc) => doc.data().tok as string);
+    await messaging.sendEachForMulticast({
+      ...message,
+      tokens,
+    });
+    return true;
+  } catch {
+    return false;
+  }
 };

@@ -144,7 +144,7 @@ export const deletePost = onCall(async (req) => {
   const batch = firestore.batch();
   batch.delete(
     firestore.collection("posts").doc(doc.id),
-    { exists: true },
+    {exists: true},
   );
   batch.delete(
     firestore.collection("attendances").doc(doc.id),

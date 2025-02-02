@@ -1,3 +1,4 @@
+require("firebase-functions/logger/compat");
 import * as admin from "firebase-admin";
 admin.initializeApp();
 

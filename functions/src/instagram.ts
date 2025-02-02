@@ -5,24 +5,23 @@ import {
   auth,
   firestore,
   storage,
-  getUniversityDomain} from "./utils";
+  getUniversityDomain,
+  sendPushNotifToUid} from "./utils";
 import {Auth, ListUsersResult} from "firebase-admin/auth";
 import {onSchedule} from "firebase-functions/scheduler";
 import {UserRecord} from "firebase-functions/v1/auth";
-import {warn} from "firebase-functions/logger";
-import {onCall, HttpsError} from "firebase-functions/https";
-import {instagram, INSTAGRAM_APP_SECRET} from "./constants";
-import { FieldValue } from "firebase-admin/firestore";
-
+import {onCall, HttpsError, onRequest} from "firebase-functions/https";
+import {instagram, INSTAGRAM_APP_SECRET, INSTAGRAM_WEBHOOK_VERIFY_TOKEN} from "./constants";
 
 /*
 Custom Claims reference:
 ig: string - Long lived instagram access token
 ie: number - Number of seconds after the Unix epoch before it expires
+il: number - Number of seconds after the Unix epoch before the last post was made
 */
 
 const setIgProfileMappingsFromToken = async (tok: string, universityDomain: string) => {
-  const profileUrl = `https://graph.instagram.com/v20.0/me?fields=user_id,username,name,profile_picture_url,biography&access_token=${tok}`;
+  const profileUrl = `https://graph.instagram.com/v22.0/me?fields=user_id,username,name,profile_picture_url,biography&access_token=${tok}`;
   const resp = await fetch(profileUrl, {method: "GET"});
   const respJson = await resp.json();
   if (respJson.user_id) {
@@ -42,8 +41,8 @@ const setIgProfileMappingsFromToken = async (tok: string, universityDomain: stri
         memberList: [],
       }).catch(() => Promise.resolve()),
       firestore.collection("allOrgs").doc("allOrgs").set(
-        { [respJson.username]: respJson.user_id },
-        { merge: true }
+        {[respJson.username]: respJson.user_id},
+        {merge: true}
       ),
       file.save(imageBuffer),
     ]);
@@ -111,7 +110,7 @@ export const instagramExchangeToken = onCall({secrets: [INSTAGRAM_APP_SECRET]}, 
   };
 });
 
-const userCronHelper = async (auth: Auth, user: UserRecord) => {
+const tokenRefreshHelper = async (auth: Auth, user: UserRecord) => {
   const currentClaims = user.customClaims ?? {};
   if (typeof currentClaims.ig !== "string") {
     return;
@@ -135,28 +134,79 @@ const userCronHelper = async (auth: Auth, user: UserRecord) => {
       ie: secondsSince1970() + expiresIn,
     });
   } else {
-    warn(`Token refresh failed for uid ${user.uid}
+    console.warn(`Token refresh failed for uid ${user.uid}
       with response ${JSON.stringify(respJson)}`);
   }
 };
 
-export const refreshInstagram = onSchedule("0 21 * * *", async () => {
+const postRemindHelper = async (auth: Auth, user: UserRecord) => {
+  const currentClaims = user.customClaims ?? {};
+  if (typeof currentClaims.ig !== "string") {
+    return;
+  }
+  const mediaUrl = `https://graph.instagram.com/v22.0/me/media?limit=1&fields=id,timestamp&access_token=${currentClaims.ig}`;
+  const resp = await fetch(mediaUrl, {method: "GET"});
+  const respJson = await resp.json();
+  const postId: string | null = respJson?.data?.[0]?.id ?? null;
+  const postTimestamp: string | null = respJson?.data?.[0]?.timestamp ?? null;
+  if (postId && postTimestamp) {
+    const postTime = Math.floor(new Date(postTimestamp).getTime() / 1000);
+    if (typeof currentClaims.il === "number" && postTime > currentClaims.il) {
+      const snapshot = await firestore.collection("posts").where("igMediaId", "==", postId).get();
+      if (!snapshot.empty) return;
+      const wittyTitles = [
+        "A new event, perhaps?",
+        "New post detected!",
+      ];
+      sendPushNotifToUid(user.uid, {
+        notification: {
+          title: wittyTitles[Math.floor(Math.random() * wittyTitles.length)],
+          body: "We noticed you posted to Instagram. Click here to create an event from it!",
+        },
+        data: {
+          mode: "create",
+          postId: postId,
+        },
+        apns: {
+          payload: {
+            aps: {
+              sound: "default",
+            },
+          },
+        },
+      });
+    }
+    await auth.setCustomUserClaims(user.uid, {
+      ...currentClaims,
+      il: postTime,
+    });
+  }
+};
+
+const applyToAllUsers = async (userFunc: (auth: Auth, user: UserRecord) => Promise<void>) => {
   const batchSize = 100;
   let keepListingUsers = true;
   let nextPageToken: string | undefined = undefined;
   while (keepListingUsers) {
-    const userListResult: ListUsersResult =
-      await auth.listUsers(batchSize, nextPageToken);
+    const userListResult: ListUsersResult = await auth.listUsers(batchSize, nextPageToken);
     const promises: Promise<void>[] = [];
     userListResult.users.forEach((user: UserRecord) => {
-      promises.push(userCronHelper(auth, user));
+      promises.push(userFunc(auth, user));
     });
-    await Promise.all(promises);
+    await Promise.allSettled(promises);
     nextPageToken = userListResult.pageToken;
     if (nextPageToken === undefined) {
       keepListingUsers = false;
     }
   }
+};
+
+export const refreshInstagram = onSchedule("0 0 * * *", async () => {
+  await applyToAllUsers(tokenRefreshHelper);
+});
+
+export const remindOrgIfNewPost = onSchedule("0 * * * *", async () => {
+  await applyToAllUsers(postRemindHelper);
 });
 
 export const unlinkInstagram = onCall(async (req) => {
@@ -171,3 +221,20 @@ export const unlinkInstagram = onCall(async (req) => {
   delete newClaims.ie;
   await auth.setCustomUserClaims(authObj.uid, newClaims);
 });
+
+export const igWebhook = onRequest(
+  {cors: true, secrets: [INSTAGRAM_WEBHOOK_VERIFY_TOKEN]},
+  async (req, res) => {
+    if (req.method === "GET" && req.query["hub.mode"] === "subscribe") {
+      if (process.env.INSTAGRAM_WEBHOOK_VERIFY_TOKEN !== req.query["hub.verify_token"]) {
+        res.status(403).send();
+        return;
+      }
+      res.status(200).send(req.query["hub.challenge"]);
+      return;
+    }
+
+    res.status(200).send();
+  }
+);
+

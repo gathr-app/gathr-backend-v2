@@ -1,9 +1,10 @@
 import * as funcsV1 from "firebase-functions/v1";
 import {HttpsError, onCall} from "firebase-functions/https";
-
-import {assertAllKeys, assertLoggedIn, firestore, getUniversityDomain, validateArg} from "./utils";
-import {allTagsSet, allMajorsSet} from "./constants";
 import {FieldValue} from "firebase-admin/firestore";
+import {onSchedule} from "firebase-functions/scheduler";
+
+import {assertAllKeys, assertLoggedIn, firestore, getUniversityDomain, secondsSince1970, validateArg} from "./utils";
+import {allTagsSet, allMajorsSet} from "./constants";
 
 export const userOnCreate = funcsV1.auth.user().onCreate((user) => {
   firestore.collection("users").doc(user.uid).create({
@@ -168,5 +169,38 @@ export const getMyAttendance = onCall(async (req) => {
     return "tentative";
   } else {
     return "notResponded";
+  }
+});
+
+export const uploadFcm = onCall(async (req) => {
+  const authObj = assertLoggedIn(req.auth);
+  assertAllKeys(req.data, ["tok"]);
+  const tok = String(req.data.tok);
+  firestore.collection("fcmTokens").add({
+    timestamp: secondsSince1970(),
+    user: authObj.uid,
+    tok: tok,
+  });
+});
+
+export const deleteOldFcm = onSchedule("0 0 * * *", async () => {
+  const BATCH_SIZE = 500;
+  const EXPIRATION_TIME = 23328000; // 60 * 60 * 24 * 270
+  const now = secondsSince1970();
+
+  let snapshot = await firestore.collection("fcmTokens")
+    .where("timestamp", "<", now - EXPIRATION_TIME)
+    .limit(BATCH_SIZE)
+    .get();
+  while (!snapshot.empty) {
+    const batch = firestore.batch();
+    snapshot.docs.forEach((doc) => {
+      batch.delete(doc.ref);
+    });
+    await batch.commit();
+    snapshot = await firestore.collection("fcmTokens")
+      .where("timestamp", "<", now - EXPIRATION_TIME)
+      .limit(BATCH_SIZE)
+      .get();
   }
 });
