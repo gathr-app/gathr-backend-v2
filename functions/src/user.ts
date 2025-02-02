@@ -176,7 +176,10 @@ export const uploadFcm = onCall(async (req) => {
   const authObj = assertLoggedIn(req.auth);
   assertAllKeys(req.data, ["tok"]);
   const tok = String(req.data.tok);
-  firestore.collection("fcmTokens").add({
+  const collection = firestore.collection("fcmTokens");
+  const snapshot = await collection.where("tok", "==", tok).get();
+  await Promise.all(snapshot.docs.map((doc) => doc.ref.delete()));
+  await firestore.collection("fcmTokens").add({
     timestamp: secondsSince1970(),
     user: authObj.uid,
     tok: tok,

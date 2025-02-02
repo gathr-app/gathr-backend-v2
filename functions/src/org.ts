@@ -140,7 +140,6 @@ export const deletePost = onCall(async (req) => {
   if (userId !== doc.data().igUserId) {
     throw new HttpsError("permission-denied", "Not allowed to access this ID");
   }
-  await firestore.collection("posts").doc(doc.id).delete({exists: true});
   const batch = firestore.batch();
   batch.delete(
     firestore.collection("posts").doc(doc.id),
