@@ -104,7 +104,14 @@ export const createPost = onCall(async (req) => {
     createdAt: FieldValue.serverTimestamp(),
     rsvpCount: 0,
     iCalSequence: 0,
-    otherAttendees: [],
+  });
+  const doc = await firestore.collection("memberLists").doc(postPartialData.igUserId).get();
+  const memberList = doc.data()!.memberList;
+  firestore.collection("attendances").doc(postDoc.id).create({
+    accepted: [],
+    declined: [],
+    tentative: [],
+    notResponded: memberList,
   });
   return postDoc.id;
 });
@@ -122,6 +129,21 @@ export const updatePost = onCall(async (req) => {
   await firestore.collection("posts").doc(doc.id).update({
     ...postPartialData,
     iCalSequence: FieldValue.increment(1),
+  });
+  const attendanceDocRef = firestore.collection("attendances").doc(doc.id);
+  const attendanceDoc = await attendanceDocRef.get();
+  const attendanceData = attendanceDoc.data()!;
+  const allAttendees = [
+    ...attendanceData.accepted,
+    ...attendanceData.tentative,
+    ...attendanceData.declined,
+    ...attendanceData.notResponded,
+  ];
+  await attendanceDocRef.update({
+    accepted: [],
+    declined: [],
+    tentative: [],
+    notResponded: allAttendees,
   });
   return doc.id;
 });
@@ -147,6 +169,7 @@ export const deletePost = onCall(async (req) => {
   );
   batch.delete(
     firestore.collection("attendances").doc(doc.id),
+    {exists: true},
   );
   await batch.commit();
   return doc.id;
@@ -156,11 +179,12 @@ const rsvpHelper = async (docId: string, email: string | undefined, rsvpStatus: 
   if (email === undefined) {
     throw new HttpsError("internal", "Email undefined");
   }
-  await firestore.collection("attendances").doc(docId).set({
+  await firestore.collection("attendances").doc(docId).update({
     accepted: rsvpStatus === "accepted" ? FieldValue.arrayUnion(email) : FieldValue.arrayRemove(email),
     declined: rsvpStatus === "declined" ? FieldValue.arrayUnion(email) : FieldValue.arrayRemove(email),
     tentative: rsvpStatus === "tentative" ? FieldValue.arrayUnion(email) : FieldValue.arrayRemove(email),
-  }, {merge: true});
+    notResponded: FieldValue.arrayRemove(email),
+  });
 };
 
 export const rsvpWebhook = onRequest(

@@ -70,6 +70,7 @@ export const joinOrg = onCall(async (req) => {
     {
       by: email,
       on: on,
+      at: FieldValue.serverTimestamp(),
     },
   );
   batch.update(
@@ -142,34 +143,19 @@ export const addEvent = onCall(async (req) => {
   if (email === undefined) {
     throw new HttpsError("internal", "Undefined email");
   }
+  const rsvpMode = req.data.rsvpMode = String(req.data.rsvpMode ?? "accepted");
+  if (!["accepted", "tentative", "notResponded"].includes(rsvpMode)) {
+    throw new HttpsError("invalid-argument", `Invalid RSVP argument: ${rsvpMode}`);
+  }
   const iCalUid = String(req.data.iCalUid);
   const universityDomain = getUniversityDomain(authObj);
-  const docRef = firestore.collection("posts").doc(iCalUid);
-  const doc = await docRef.get();
+  const postDocRef = firestore.collection("posts").doc(iCalUid);
+  const doc = await postDocRef.get();
   if (doc.data()?.universityDomain !== universityDomain) {
     throw new HttpsError("permission-denied", `User ${email} cannot join ${iCalUid}`);
   }
-  await docRef.update({otherAttendees: FieldValue.arrayUnion(email)});
-});
-
-export const getMyAttendance = onCall(async (req) => {
-  const authObj = assertLoggedIn(req.auth);
-  assertAllKeys(req.data, ["docId"]);
-  const doc = await firestore.collection("attendances").doc(String(req.data.docId)).get();
-  const data = doc.data();
-  const email = authObj.token.email;
-  if (email === undefined) {
-    throw new HttpsError("permission-denied", "Undefined email");
-  }
-  if (data?.accepted?.includes(email)) {
-    return "accepted";
-  } else if (data?.declined?.includes(email)) {
-    return "declined";
-  } else if (data?.tentative?.includes(email)) {
-    return "tentative";
-  } else {
-    return "notResponded";
-  }
+  const attendanceDocRef = firestore.collection("attendances").doc(iCalUid);
+  await attendanceDocRef.update({[rsvpMode]: FieldValue.arrayUnion(email)});
 });
 
 export const uploadFcm = onCall(async (req) => {
