@@ -1,5 +1,5 @@
 import {CallableRequest, HttpsError, onCall, onRequest} from "firebase-functions/https";
-import {assertAllKeys, assertLoggedIn, validateArg, firestore, storage, getUserId, getUniversityDomain} from "./utils";
+import {assertAllKeys, assertLoggedIn, validateArg, firestore, storage, getUserId, getUniversityDomain, auth} from "./utils";
 import {allMajorsSet, allTagsSet} from "./constants";
 import {FieldValue} from "firebase-admin/firestore";
 import {getDownloadURL} from "firebase-admin/storage";
@@ -106,7 +106,9 @@ export const createPost = onCall(async (req) => {
     iCalSequence: 0,
   });
   const doc = await firestore.collection("memberLists").doc(postPartialData.igUserId).get();
-  const memberList = doc.data()!.memberList;
+  const memberData = doc.data();
+  if (memberData === undefined) throw new HttpsError("internal", "Undefined member data");
+  const memberList = memberData.memberList;
   firestore.collection("attendances").doc(postDoc.id).create({
     accepted: [],
     declined: [],
@@ -132,7 +134,8 @@ export const updatePost = onCall(async (req) => {
   });
   const attendanceDocRef = firestore.collection("attendances").doc(doc.id);
   const attendanceDoc = await attendanceDocRef.get();
-  const attendanceData = attendanceDoc.data()!;
+  const attendanceData = attendanceDoc.data();
+  if (attendanceData === undefined) throw new HttpsError("internal", "Undefined attendance data");
   const allAttendees = [
     ...attendanceData.accepted,
     ...attendanceData.tentative,
@@ -243,10 +246,11 @@ export const rsvpManual = onCall(async (req) => {
 
 export const updateOrg = onCall(async (req) => {
   const authObj = assertLoggedIn(req.auth);
-  assertAllKeys(req.data, ["majors", "tags"]);
-  const majors = req.data.majors as string[];
-  const tags = req.data.tags as string[];
+  const majors = req.data.majors as string[] | undefined;
+  const tags = req.data.tags as string[] | undefined;
+  const createPostNotifs = req.data.createPostNotifs as boolean | undefined;
   validateArg(tags, "tags", (arg) => {
+    if (arg === undefined) return true;
     if (!Array.isArray(arg)) return false;
     for (const item of arg) {
       if (!allTagsSet.has(item)) return false;
@@ -254,12 +258,31 @@ export const updateOrg = onCall(async (req) => {
     return true;
   });
   validateArg(majors, "majors", (arg) => {
+    if (arg === undefined) return true;
     if (!Array.isArray(arg)) return false;
     for (const item of arg) {
       if (!allMajorsSet.has(item)) return false;
     }
     return true;
   });
+  validateArg(createPostNotifs, "createPostNotifs", (arg) => typeof arg === "boolean" || arg === undefined);
   const userId = await getUserId(authObj);
-  await firestore.collection("igProfileMappings").doc(userId).update({majors, tags});
+  const newData: { [key: string]: any } = {};
+  if (majors !== undefined) {
+    newData.majors = majors;
+  }
+  if (tags !== undefined) {
+    newData.tags = tags;
+  }
+  if (createPostNotifs !== undefined) {
+    const user = await auth.getUser(authObj.uid);
+    const oldClaims = user.customClaims ?? {};
+    const newClaims = {
+      ...oldClaims,
+      ip: createPostNotifs,
+    };
+    auth.setCustomUserClaims(authObj.uid, newClaims);
+  }
+  if (Object.keys(newData).length === 0) return;
+  await firestore.collection("igProfileMappings").doc(userId).update(newData);
 });
