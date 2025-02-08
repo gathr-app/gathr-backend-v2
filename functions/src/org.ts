@@ -279,9 +279,9 @@ export const updateOrg = onCall(async (req) => {
     const oldClaims = user.customClaims ?? {};
     const newClaims = {
       ...oldClaims,
-      ip: createPostNotifs,
+      in: !createPostNotifs,
     };
-    auth.setCustomUserClaims(authObj.uid, newClaims);
+    await auth.setCustomUserClaims(authObj.uid, newClaims);
   }
   if (Object.keys(newData).length === 0) return;
   await firestore.collection("igProfileMappings").doc(userId).update(newData);

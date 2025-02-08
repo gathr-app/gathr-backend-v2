@@ -18,7 +18,7 @@ Custom Claims reference:
 ig: string - Long lived instagram access token
 ie: number - Number of seconds after the Unix epoch before it expires
 il: number - Number of seconds after the Unix epoch before the last post was made
-ip: boolean - Whether push notifications for new IG post allowed (undefined is considered allowed)
+in: boolean - Whether push notifications for new IG post NOT allowed (can be undefined)
 */
 
 const setIgProfileMappingsFromToken = async (tok: string, universityDomain: string) => {
@@ -142,7 +142,7 @@ const tokenRefreshHelper = async (auth: Auth, user: UserRecord) => {
 
 const postRemindHelper = async (auth: Auth, user: UserRecord) => {
   const currentClaims = user.customClaims ?? {};
-  if (typeof currentClaims.ig !== "string" || currentClaims.ip === false) {
+  if (typeof currentClaims.ig !== "string" || currentClaims.in) {
     return;
   }
   const mediaUrl = `https://graph.instagram.com/v22.0/me/media?limit=1&fields=id,timestamp&access_token=${currentClaims.ig}`;
