@@ -180,7 +180,7 @@ export const saveFormDataHelper = async (formId: string | null | undefined, form
         throw new Error("Either name or email is null");
       }
       console.log("create batch");
-      batch.create(
+      batch.set(
         firestore.collection("formResponses").doc(assertString(response.responseId)),
         {
           ...formDocData,

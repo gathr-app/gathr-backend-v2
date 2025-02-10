@@ -5,6 +5,7 @@ import {FieldValue} from "firebase-admin/firestore";
 import {getDownloadURL} from "firebase-admin/storage";
 import {google} from "googleapis";
 import {onSchedule} from "firebase-functions/scheduler";
+import {UserRecord} from "firebase-admin/auth";
 
 export const makeFolder = onRequest({cors: true, serviceAccount: "gathr-events@gathr-v2-3afca.iam.gserviceaccount.com"}, async (_, res) => {
   const googleAuth = new google.auth.GoogleAuth({
@@ -230,6 +231,7 @@ const rsvpHelper = async (docId: string, email: string | undefined, rsvpStatus: 
 export const rsvpWebhook = onRequest(
   {cors: true},
   async (req, res) => {
+    console.log(JSON.stringify(req.body));
     const senderEmail = req.body.payload?.sender as string | undefined;
     if (senderEmail === undefined) {
       throw new Error(`Could not find sender: ${JSON.stringify(req.body)}`);
@@ -239,10 +241,10 @@ export const rsvpWebhook = onRequest(
       throw new Error(`Could not find ICS: ${JSON.stringify(req.body)}`);
     }
     const uidRegex = /UID:([a-zA-Z0-9]{20})@getgathr\.app/;
-    const match = bodyCalendar.match(uidRegex);
+    const matchUid = bodyCalendar.match(uidRegex);
     let uid;
-    if (match && match[1]) {
-      uid = match[1];
+    if (matchUid && matchUid[1]) {
+      uid = matchUid[1];
     } else {
       throw new Error(`Could not find ICS UID: ${JSON.stringify(req.body)}`);
     }
@@ -377,3 +379,25 @@ export const deleteOldFormFiles = onSchedule("every 6 months", async () => {
   }
 });
 
+export const getNamesForEmails = onCall(async (req) => {
+  assertLoggedIn(req.auth);
+  assertAllKeys(req.data, ["emails"]);
+  const emails = req.data.emails as string[];
+  validateArg(emails, "emails", (arg) => {
+    if (!Array.isArray(arg)) return false;
+    for (const item of arg) {
+      if (typeof item !== "string") return false;
+    }
+    return true;
+  });
+  const namePromises = emails.map(async (email) => {
+    let user: UserRecord;
+    try {
+      user = await auth.getUserByEmail(email);
+    } catch {
+      return "N/A";
+    }
+    return user.displayName ?? "N/A";
+  });
+  return Promise.all(namePromises);
+});
