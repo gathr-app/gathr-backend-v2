@@ -1,0 +1,198 @@
+const admin = require("firebase-admin");
+admin.initializeApp({
+  projectId: "gathr-v2-3afca"
+});
+
+const studentOrganizations = [
+  {
+    name: "Aerospace Innovators",
+    bio: "A student-run organization dedicated to pushing the boundaries of aerospace engineering through hands-on projects and competitions.",
+    majors: ["Aerospace Engineering", "Mechanical Engineering", "Physics"],
+    memberCount: 72,
+    tags: ["Meet People", "Outdoors", "Games"],
+    universityDomain: "ufl.edu",
+    username: "aero_innovators",
+  },
+  {
+    name: "Business Leaders Association",
+    bio: "A premier networking organization for students interested in business administration, finance, and management.",
+    majors: ["Business Administration", "Finance", "Management"],
+    memberCount: 85,
+    tags: ["Meet People", "Free Food", "Party"],
+    universityDomain: "ufl.edu",
+    username: "business_leaders_ufl",
+  },
+  {
+    name: "CodeCraft",
+    bio: "A hub for coding enthusiasts to collaborate on open-source projects, hackathons, and coding competitions.",
+    majors: ["Computer Science", "Computer Engineering", "Data Science"],
+    memberCount: 90,
+    tags: ["Games", "Meet People", "Film"],
+    universityDomain: "ufl.edu",
+    username: "codecraft_ufl",
+  },
+  {
+    name: "UF Dance Crew",
+    bio: "A vibrant dance community that performs at university events and competitions.",
+    majors: ["Dance", "Music", "Theatre"],
+    memberCount: 63,
+    tags: ["Dance", "Music", "Party"],
+    universityDomain: "ufl.edu",
+    username: "uf_dance_crew",
+  },
+  {
+    name: "Environmental Sustainability Club",
+    bio: "Dedicated to promoting sustainability through campus initiatives, cleanups, and awareness campaigns.",
+    majors: ["Environmental Science", "Sustainability Studies", "Natural Resource Conservation"],
+    memberCount: 45,
+    tags: ["Outdoors", "Meet People", "Culture"],
+    universityDomain: "ufl.edu",
+    username: "sustain_ufl",
+  },
+  {
+    name: "Theatre Arts Society",
+    bio: "A collective of passionate theatre artists producing plays, musicals, and improv nights.",
+    majors: ["Theatre", "English", "Media Production, Management, and Technology"],
+    memberCount: 50,
+    tags: ["Film", "Music", "Dance"],
+    universityDomain: "ufl.edu",
+    username: "theatre_ufl",
+  },
+  {
+    name: "Psychology Club",
+    bio: "Bringing together students interested in psychology through discussions, guest speakers, and research opportunities.",
+    majors: ["Psychology", "Neuroscience", "Public Health"],
+    memberCount: 38,
+    tags: ["Meet People", "Film", "Culture"],
+    universityDomain: "ufl.edu",
+    username: "psych_ufl",
+  },
+  {
+    name: "Marketing Masters",
+    bio: "Connecting students with real-world marketing experiences through projects and industry partnerships.",
+    majors: ["Marketing", "Business Administration", "Advertising"],
+    memberCount: 70,
+    tags: ["Meet People", "Free Food", "Party"],
+    universityDomain: "ufl.edu",
+    username: "marketing_masters",
+  },
+  {
+    name: "Outdoor Adventure Club",
+    bio: "Organizing hiking, kayaking, and camping trips for students who love nature and adventure.",
+    majors: ["Environmental Science", "Wildlife Ecology and Conservation", "Tourism, Hospitality and Event Management"],
+    memberCount: 62,
+    tags: ["Outdoors", "Sports", "Meet People"],
+    universityDomain: "ufl.edu",
+    username: "outdoor_ufl",
+  },
+  {
+    name: "UF Robotics Club",
+    bio: "A community of students passionate about robotics, automation, and AI.",
+    majors: ["Mechanical Engineering", "Computer Engineering", "Electrical Engineering"],
+    memberCount: 80,
+    tags: ["Games", "Meet People", "Film"],
+    universityDomain: "ufl.edu",
+    username: "robotics_ufl",
+  },
+  {
+    name: "Cultural Exchange Society",
+    bio: "Bringing together students from diverse backgrounds to celebrate cultures and traditions worldwide.",
+    majors: ["International Studies", "Anthropology", "Linguistics"],
+    memberCount: 77,
+    tags: ["Culture", "Meet People", "Party"],
+    universityDomain: "ufl.edu",
+    username: "culture_exchange_ufl",
+  },
+  {
+    name: "Data Science Collective",
+    bio: "A group focused on data analytics, machine learning, and AI applications.",
+    majors: ["Data Science", "Statistics", "Mathematics"],
+    memberCount: 48,
+    tags: ["Film", "Games", "Meet People"],
+    universityDomain: "ufl.edu",
+    username: "datasci_ufl",
+  },
+  {
+    name: "Gator Gaming",
+    bio: "A student organization dedicated to competitive and casual gaming, hosting LAN events and tournaments.",
+    majors: ["Computer Science", "Media Production, Management, and Technology", "Digital Arts and Sciences"],
+    memberCount: 99,
+    tags: ["Games", "Meet People", "Free Food"],
+    universityDomain: "ufl.edu",
+    username: "gator_gaming",
+  },
+  {
+    name: "UF Film Society",
+    bio: "For students passionate about filmmaking, screenwriting, and movie discussions.",
+    majors: ["Film", "Media Production, Management, and Technology", "English"],
+    memberCount: 42,
+    tags: ["Film", "Meet People", "Culture"],
+    universityDomain: "ufl.edu",
+    username: "film_society_ufl",
+  },
+  {
+    name: "Sports Analytics Club",
+    bio: "Bringing together students interested in the intersection of data science and sports analytics.",
+    majors: ["Statistics", "Sport Management", "Data Science"],
+    memberCount: 35,
+    tags: ["Sports", "Meet People", "Games"],
+    universityDomain: "ufl.edu",
+    username: "sports_analytics_ufl",
+  },
+  {
+    name: "Animal Science Association",
+    bio: "A community of students passionate about veterinary sciences, conservation, and animal welfare.",
+    majors: ["Animal Sciences", "Biology", "Zoology"],
+    memberCount: 55,
+    tags: ["Outdoors", "Meet People", "Culture"],
+    universityDomain: "ufl.edu",
+    username: "animal_sci_ufl",
+  },
+  {
+    name: "Biomedical Engineering Society",
+    bio: "Fostering innovation in healthcare technology through interdisciplinary collaboration.",
+    majors: ["Biomedical Engineering", "Electrical Engineering", "Mechanical Engineering"],
+    memberCount: 64,
+    tags: ["Meet People", "Games", "Film"],
+    universityDomain: "ufl.edu",
+    username: "bme_society_ufl",
+  },
+  {
+    name: "UF Nutrition Club",
+    bio: "Promoting healthy living through nutrition education, meal planning, and research.",
+    majors: ["Nutritional Sciences", "Dietetics", "Public Health"],
+    memberCount: 29,
+    tags: ["Meet People", "Free Food", "Culture"],
+    universityDomain: "ufl.edu",
+    username: "nutrition_ufl",
+  },
+  {
+    name: "Gator Finance Network",
+    bio: "Helping students navigate the world of finance, investing, and entrepreneurship.",
+    majors: ["Finance", "Economics", "Business Administration"],
+    memberCount: 88,
+    tags: ["Meet People", "Party", "Free Food"],
+    universityDomain: "ufl.edu",
+    username: "gator_finance",
+  },
+  {
+    name: "Journalism Society",
+    bio: "Supporting aspiring journalists through workshops, speaker events, and publication opportunities.",
+    majors: ["Journalism", "Public Relations", "Media Production, Management, and Technology"],
+    memberCount: 47,
+    tags: ["Film", "Meet People", "Culture"],
+    universityDomain: "ufl.edu",
+    username: "journalism_ufl",
+  }
+];
+
+const firestore = admin.firestore();
+const batch = firestore.batch();
+for (let i = 0; i < 20; i++) {
+  batch.create(
+    firestore.collection("igProfileMappings").doc(String(i)),
+    studentOrganizations[i]
+  );
+}
+console.log("Committing batch");
+batch.commit().then(() => { console.log("done"); });

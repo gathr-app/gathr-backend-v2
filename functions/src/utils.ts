@@ -3,11 +3,209 @@ import * as admin from "firebase-admin";
 import {HttpsError, FunctionsErrorCode} from "firebase-functions/https";
 import * as crypto from "crypto";
 import {BaseMessage} from "firebase-admin/lib/messaging/messaging-api";
+import {drive_v3, forms_v1, google} from "googleapis";
+
+export const ATTENDANCE_FOLDER_ID = "1AFAVeTY_oK680_GCVuUhd12l7bz6iU1N";
+
+const googleAuth = new google.auth.GoogleAuth({
+  scopes: [
+    "https://www.googleapis.com/auth/forms.body",
+    "https://www.googleapis.com/auth/drive",
+    "https://www.googleapis.com/auth/cloud-platform",
+    "https://www.googleapis.com/auth/forms.responses.readonly",
+  ],
+});
+
+const forms = google.forms({version: "v1", auth: googleAuth});
+const drive = google.drive({version: "v3", auth: googleAuth});
+
+export const provisionNewAttendanceForm = async (eventTitle: string, email: string): Promise<string | null> => {
+  try {
+    const docTitle = `${eventTitle} - Attendance Form`;
+    const formResponse = await forms.forms.create({
+      requestBody: {info: {title: docTitle, documentTitle: docTitle}},
+    });
+
+    const formId = formResponse.data.formId;
+    if (!formId) throw new Error("Failed to create Google Form.");
+
+    await forms.forms.batchUpdate({
+      formId,
+      requestBody: {
+        requests: [
+          {
+            createItem: {
+              item: {
+                title: "Name",
+                questionItem: {
+                  question: {
+                    required: true,
+                    textQuestion: {},
+                    questionId: "00000000",
+                  },
+                },
+              },
+              location: {index: 0},
+            },
+          },
+          {
+            createItem: {
+              item: {
+                title: "Email",
+                questionItem: {
+                  question: {
+                    required: true,
+                    textQuestion: {},
+                    questionId: "00000001",
+                  },
+                },
+              },
+              location: {index: 1},
+            },
+          },
+          {
+            createItem: {
+              item: {
+                title: "Do not delete the Name and Email fields above or Gathr will not be able to track responses to this form. Also, be sure to generate your attendance link from Gathr (and not directly through this Google Form) in order to conveniently prefill the name and email of your respondents!",
+                textItem: {},
+              },
+              location: {index: 2},
+            },
+          },
+        ],
+      },
+    });
+
+    await drive.permissions.create({
+      fileId: formId,
+      requestBody: {role: "writer", type: "user", emailAddress: email},
+    });
+    await drive.files.update({
+      fileId: formId,
+      addParents: ATTENDANCE_FOLDER_ID,
+      removeParents: "root",
+      fields: "id, parents",
+    });
+
+    return formId;
+  } catch (err) {
+    console.error(err);
+    return null;
+  }
+};
+
+export const getFormFiles = async () => {
+  let res = await drive.files.list({
+    q: "mimeType='application/vnd.google-apps.form'",
+    fields: "files(id, name), nextPageToken",
+  });
+  let nextPageToken: string | null | undefined = res.data.nextPageToken;
+  const files: drive_v3.Schema$File[] = res.data.files ?? [];
+  while (nextPageToken) {
+    res = await drive.files.list({
+      q: "mimeType='application/vnd.google-apps.form'",
+      fields: "files(id, name), nextPageToken",
+      pageToken: nextPageToken,
+    });
+    if (res.data.files) {
+      files.push(...res.data.files);
+    }
+    nextPageToken = res.data.nextPageToken;
+  }
+  return files;
+};
+
+export const retrieveFormResponsesHelper = async (formId: string | null | undefined): Promise<forms_v1.Schema$FormResponse[] | null> => {
+  try {
+    if (!formId) throw new Error("Form ID not defined");
+    let response = await forms.forms.responses.list({formId});
+    let nextPageToken = response.data.nextPageToken;
+    const data = response.data.responses ?? [];
+    while (nextPageToken) {
+      response = await forms.forms.responses.list({formId, pageToken: nextPageToken});
+      if (response.data.responses) {
+        data.push(...response.data.responses);
+      }
+      nextPageToken = response.data.nextPageToken;
+    }
+    return data;
+  } catch (error) {
+    console.error(error);
+    return null;
+  }
+};
+
+export const saveFormDataHelper = async (formId: string | null | undefined, formData: forms_v1.Schema$FormResponse[] | null): Promise<boolean> => {
+  try {
+    if (!formData) throw new Error("Form data is null");
+    const assertString = (str: string | undefined | null) => {
+      if (!str) {
+        throw new Error(`Expected string, received: ${str}`);
+      }
+      return str;
+    };
+    const batch = firestore.batch();
+    for (const response of formData) {
+      const formDocData: {
+        name: string | null,
+        email: string | null,
+        additionalData: Record<string, string | string[]>
+      } = {
+        name: null,
+        email: null,
+        additionalData: {},
+      };
+      const answers = response.answers;
+      console.log(JSON.stringify(answers));
+      if (!answers) {
+        throw new Error("No answers found");
+      }
+      for (const [key, val] of Object.entries(answers)) {
+        if (val.questionId === "00000000") {
+          formDocData.name = assertString(val.textAnswers?.answers?.[0]?.value);
+        } else if (val.questionId === "00000001") {
+          formDocData.email = assertString(val.textAnswers?.answers?.[0]?.value);
+        } else {
+          const subAnswers = val.textAnswers?.answers;
+          if (subAnswers) {
+            if (subAnswers.length === 1) {
+              formDocData.additionalData[key] = assertString(subAnswers[0].value);
+            } else {
+              formDocData.additionalData[key] = subAnswers.map((ans) => assertString(ans.value));
+            }
+          }
+        }
+      }
+      if (formDocData.name === null || formDocData.email === null) {
+        throw new Error("Either name or email is null");
+      }
+      console.log("create batch");
+      batch.create(
+        firestore.collection("formResponses").doc(assertString(response.responseId)),
+        {
+          ...formDocData,
+          createdAt: new Date(assertString(response.createTime)).getTime(),
+          formId: assertString(formId),
+        },
+      );
+    }
+    await batch.commit();
+    return true;
+  } catch (error) {
+    console.error(error);
+    return false;
+  }
+};
+
+export const deleteDriveFile = async (fileId: string) => {
+  await drive.files.delete({fileId: fileId});
+};
 
 export const firestore = admin.firestore();
 export const messaging = admin.messaging();
 export const auth = admin.auth();
 export const storage = admin.storage();
+
 
 const httpsError = (code: FunctionsErrorCode, message: string): HttpsError => {
   return new HttpsError(code, message);

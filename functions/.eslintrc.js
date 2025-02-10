@@ -20,6 +20,7 @@ module.exports = {
   ignorePatterns: [
     "/lib/**/*", // Ignore built files.
     "/generated/**/*", // Ignore generated files.
+    "/utils/**/*",
   ],
   plugins: [
     "@typescript-eslint",
@@ -30,6 +31,7 @@ module.exports = {
     "import/no-unresolved": 0,
     "indent": ["error", 2],
     "max-len": 0,
+    "camelcase": "off",
     "@typescript-eslint/ban-ts-comment": ["error", {
       "ts-ignore": false,
     }],

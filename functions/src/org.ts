@@ -1,8 +1,40 @@
 import {CallableRequest, HttpsError, onCall, onRequest} from "firebase-functions/https";
-import {assertAllKeys, assertLoggedIn, validateArg, firestore, storage, getUserId, getUniversityDomain, auth} from "./utils";
+import {assertAllKeys, assertLoggedIn, validateArg, firestore, storage, getUserId, getUniversityDomain, auth, provisionNewAttendanceForm, getFormFiles, retrieveFormResponsesHelper, saveFormDataHelper, deleteDriveFile, secondsSince1970} from "./utils";
 import {allMajorsSet, allTagsSet} from "./constants";
 import {FieldValue} from "firebase-admin/firestore";
 import {getDownloadURL} from "firebase-admin/storage";
+import {google} from "googleapis";
+import {onSchedule} from "firebase-functions/scheduler";
+
+export const makeFolder = onRequest({cors: true, serviceAccount: "gathr-events@gathr-v2-3afca.iam.gserviceaccount.com"}, async (_, res) => {
+  const googleAuth = new google.auth.GoogleAuth({
+    scopes: ["https://www.googleapis.com/auth/drive"],
+  });
+
+  const drive = google.drive({version: "v3", auth: googleAuth});
+
+  const resp = await drive.files.list({
+    fields: "files(id, name, mimeType)",
+  });
+
+  const allFiles = resp.data.files || [];
+
+  if (allFiles.length === 0) {
+    console.log("No files or folders found.");
+  }
+
+  // Separate files and folders
+  const files = allFiles.filter((file) => file.mimeType !== "application/vnd.google-apps.folder");
+
+  // Delete all files first
+  let c = 0;
+  for (const file of files) {
+    await drive.files.delete({fileId: file.id ?? ""});
+    console.log(`Deleted file: ${file.name}`);
+    c += 1;
+  }
+  res.status(200).send(`Deleted ${c} files`);
+});
 
 const imageDownloadHelper = async (imageUrl: string, userId: string, igId: string, idx: number): Promise<string> => {
   const response = await fetch(imageUrl);
@@ -97,7 +129,7 @@ const createUpdatePostCommon = async (req: CallableRequest): Promise<{
   };
 };
 
-export const createPost = onCall(async (req) => {
+export const createPost = onCall({serviceAccount: "gathr-events@gathr-v2-3afca.iam.gserviceaccount.com"}, async (req) => {
   const postPartialData = await createUpdatePostCommon(req);
   const postDoc = await firestore.collection("posts").add({
     ...postPartialData,
@@ -109,12 +141,17 @@ export const createPost = onCall(async (req) => {
   const memberData = doc.data();
   if (memberData === undefined) throw new HttpsError("internal", "Undefined member data");
   const memberList = memberData.memberList;
-  firestore.collection("attendances").doc(postDoc.id).create({
+  const formId = await provisionNewAttendanceForm(postPartialData.title, req.auth?.token.email ?? "");
+  await firestore.collection("attendances").doc(postDoc.id).create({
     accepted: [],
     declined: [],
     tentative: [],
     notResponded: memberList,
+    formId: formId,
   });
+  if (!formId) {
+    throw new HttpsError("internal", "Failed to create Google Form");
+  }
   return postDoc.id;
 });
 
@@ -175,7 +212,7 @@ export const deletePost = onCall(async (req) => {
     {exists: true},
   );
   await batch.commit();
-  return doc.id;
+  return true;
 });
 
 const rsvpHelper = async (docId: string, email: string | undefined, rsvpStatus: "accepted" | "declined" | "tentative") => {
@@ -267,7 +304,7 @@ export const updateOrg = onCall(async (req) => {
   });
   validateArg(createPostNotifs, "createPostNotifs", (arg) => typeof arg === "boolean" || arg === undefined);
   const userId = await getUserId(authObj);
-  const newData: { [key: string]: any } = {};
+  const newData: { [key: string]: unknown } = {};
   if (majors !== undefined) {
     newData.majors = majors;
   }
@@ -286,3 +323,57 @@ export const updateOrg = onCall(async (req) => {
   if (Object.keys(newData).length === 0) return;
   await firestore.collection("igProfileMappings").doc(userId).update(newData);
 });
+
+export const saveFormResponsesCron = onSchedule({
+  schedule: "0 0 * * *",
+  serviceAccount: "gathr-events@gathr-v2-3afca.iam.gserviceaccount.com",
+}, async () => {
+  const files = await getFormFiles();
+  const BATCH_SIZE = 150;
+  for (let i = 0; i < files.length; i = i + BATCH_SIZE) {
+    const fileBatch = files.slice(i, i + BATCH_SIZE);
+    const formData = await Promise.all(
+      fileBatch.map(async (file) => {
+        const response = await retrieveFormResponsesHelper(file.id);
+        return {id: file.id, response}; // Preserve the id
+      })
+    );
+    await Promise.all(formData.map((formResp) => saveFormDataHelper(formResp.id, formResp.response)));
+    if (i + BATCH_SIZE < files.length) {
+      await new Promise((res) => {
+        setTimeout(res, 65000);
+      }); // avoid rate limit
+    }
+  }
+});
+
+export const saveFormResponsesManual = onCall({serviceAccount: "gathr-events@gathr-v2-3afca.iam.gserviceaccount.com"}, async (req) => {
+  assertLoggedIn(req.auth);
+  assertAllKeys(req.data, ["formId"]);
+  const formId = String(req.data.formId);
+  const formResp = await retrieveFormResponsesHelper(formId);
+  if (!formResp) {
+    throw new HttpsError("internal", "Failed to retrieve form data");
+  }
+  await saveFormDataHelper(formId, formResp);
+});
+
+export const deleteOldFormFiles = onSchedule("every 6 months", async () => {
+  const files = await getFormFiles();
+  const maxFileAge = 365 * 24 * 60 * 60;
+  const currentTimestamp = secondsSince1970();
+  const BATCH_SIZE = 150;
+  const filesToDelete = files.filter((file) =>
+    file.id && file.createdTime &&
+    Math.floor(new Date(file.createdTime).getTime() / 1000) < currentTimestamp - maxFileAge
+  );
+  for (let i = 0; i < filesToDelete.length; i += BATCH_SIZE) {
+    const batch = filesToDelete.slice(i, i + BATCH_SIZE);
+    const deletePromises = batch.map((file) => file.id ? deleteDriveFile(file.id) : Promise.resolve());
+    await Promise.allSettled(deletePromises);
+    await new Promise((res) => {
+      setTimeout(res, 65000);
+    }); // avoid rate limit
+  }
+});
+
