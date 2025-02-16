@@ -3,7 +3,7 @@ import {HttpsError, onCall} from "firebase-functions/https";
 import {FieldValue} from "firebase-admin/firestore";
 import {onSchedule} from "firebase-functions/scheduler";
 
-import {assertAllKeys, assertLoggedIn, firestore, getUniversityDomain, secondsSince1970, validateArg} from "./utils";
+import {assertAllKeys, assertLoggedIn, firestore, getUniversityDomain, secondsSince1970, validateArg, auth} from "./utils";
 import {allTagsSet, allMajorsSet} from "./constants";
 
 export const userOnCreate = funcsV1.auth.user().onCreate((user) => {
@@ -192,4 +192,34 @@ export const deleteOldFcm = onSchedule("0 0 * * *", async () => {
       .limit(BATCH_SIZE)
       .get();
   }
+});
+
+export const deleteUser = onCall(async (req) => {
+  const authObj = assertLoggedIn(req.auth);
+  const email = authObj.token.email;
+  if (email === undefined) {
+    throw new HttpsError("internal", "Undefined email");
+  }
+  const batch = firestore.batch();
+  batch.delete(firestore.collection("users").doc(authObj.uid), {exists: true});
+  const [memberSnapshot, fcmSnapshot] = await Promise.all([
+    firestore.collection("memberMappings").where("by", "==", email).get(),
+    firestore.collection("fcmTokens").where("user", "==", authObj.uid).get(),
+  ]);
+  memberSnapshot.docs.forEach((doc) => {
+    const on = doc.data().on;
+    batch.delete(doc.ref, {exists: true});
+    batch.update(
+      firestore.collection("memberLists").doc(on),
+      {memberList: FieldValue.arrayRemove(email)},
+    );
+    batch.update(
+      firestore.collection("igProfileMappings").doc(on),
+      {memberCount: FieldValue.increment(-1)},
+    );
+  });
+  fcmSnapshot.docs.forEach((doc) => {
+    batch.delete(doc.ref);
+  });
+  await auth.deleteUser(authObj.uid);
 });

@@ -97,6 +97,7 @@ const createUpdatePostCommon = async (req: CallableRequest): Promise<{
     for (const item of arg) {
       if (!allTagsSet.has(item)) return false;
     }
+    if (arg.length > 5) return false;
     return true;
   });
   validateArg(location, "location", (arg) => (arg as string).length < 200);
@@ -259,6 +260,14 @@ export const rsvpWebhook = onRequest(
     } else {
       throw new Error(`Could not find ICS PARTSTAT: ${JSON.stringify(req.body)}`);
     }
+    const doc = await firestore.collection("posts").doc(uid).get();
+    const data = doc.data();
+    if (data === undefined) {
+      throw new HttpsError("invalid-argument", "Post does not exist. It may have been deleted.");
+    }
+    if (data.universityDomain !== senderEmail.split("@")?.[1]) {
+      throw new HttpsError("permission-denied", "Not allowed to access this university");
+    }
     await rsvpHelper(uid, senderEmail, rsvpStatus);
     res.status(200).send(`${senderEmail} status: ${rsvpStatus} for ${uid}`);
   }
@@ -327,28 +336,30 @@ export const updateOrg = onCall(async (req) => {
   await firestore.collection("igProfileMappings").doc(userId).update(newData);
 });
 
-export const saveFormResponsesCron = onSchedule({
-  schedule: "0 * * * *",
-  serviceAccount: "gathr-events@gathr-v2-3afca.iam.gserviceaccount.com",
-}, async () => {
-  const files = await getFormFiles();
-  const BATCH_SIZE = 150;
-  for (let i = 0; i < files.length; i = i + BATCH_SIZE) {
-    const fileBatch = files.slice(i, i + BATCH_SIZE);
-    const formData = await Promise.all(
-      fileBatch.map(async (file) => {
-        const response = await retrieveFormResponsesHelper(file.id);
-        return {id: file.id, response}; // Preserve the id
-      })
-    );
-    await Promise.all(formData.map((formResp) => saveFormDataHelper(formResp.id, formResp.response)));
-    if (i + BATCH_SIZE < files.length) {
-      await new Promise((res) => {
-        setTimeout(res, 65000);
-      }); // avoid rate limit
-    }
-  }
-});
+// ***** REMOVED *****
+// no current need to constantly fetch form: might re-add if push notifications needed
+// export const saveFormResponsesCron = onSchedule({
+//   schedule: "0 * * * *",
+//   serviceAccount: "gathr-events@gathr-v2-3afca.iam.gserviceaccount.com",
+// }, async () => {
+//   const files = await getFormFiles();
+//   const BATCH_SIZE = 150;
+//   for (let i = 0; i < files.length; i = i + BATCH_SIZE) {
+//     const fileBatch = files.slice(i, i + BATCH_SIZE);
+//     const formData = await Promise.all(
+//       fileBatch.map(async (file) => {
+//         const response = await retrieveFormResponsesHelper(file.id);
+//         return {id: file.id, response}; // Preserve the id
+//       })
+//     );
+//     await Promise.all(formData.map((formResp) => saveFormDataHelper(formResp.id, formResp.response)));
+//     if (i + BATCH_SIZE < files.length) {
+//       await new Promise((res) => {
+//         setTimeout(res, 65000);
+//       }); // avoid rate limit
+//     }
+//   }
+// });
 
 export const saveFormResponsesManual = onCall({serviceAccount: "gathr-events@gathr-v2-3afca.iam.gserviceaccount.com"}, async (req) => {
   assertLoggedIn(req.auth);
@@ -396,9 +407,9 @@ export const getNamesForEmails = onCall(async (req) => {
     try {
       user = await auth.getUserByEmail(email);
     } catch {
-      return "N/A";
+      return null;
     }
-    return user.displayName ?? "N/A";
+    return user.displayName ?? null;
   });
   return Promise.all(namePromises);
 });
