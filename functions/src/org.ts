@@ -149,6 +149,7 @@ export const createPost = onCall({serviceAccount: "gathr-events@gathr-v2-3afca.i
     tentative: [],
     notResponded: memberList,
     formId: formId,
+    startDateWithEntropy: postPartialData.startDate + Math.random(), // prevent collisions during pagination
   });
   if (!formId) {
     throw new HttpsError("internal", "Failed to create Google Form");
@@ -327,7 +328,7 @@ export const updateOrg = onCall(async (req) => {
 });
 
 export const saveFormResponsesCron = onSchedule({
-  schedule: "0 0 * * *",
+  schedule: "0 * * * *",
   serviceAccount: "gathr-events@gathr-v2-3afca.iam.gserviceaccount.com",
 }, async () => {
   const files = await getFormFiles();
@@ -360,7 +361,7 @@ export const saveFormResponsesManual = onCall({serviceAccount: "gathr-events@gat
   await saveFormDataHelper(formId, formResp);
 });
 
-export const deleteOldFormFiles = onSchedule("every 6 months", async () => {
+export const deleteOldFormFiles = onSchedule("0 0 1 */6 *", async () => {
   const files = await getFormFiles();
   const maxFileAge = 365 * 24 * 60 * 60;
   const currentTimestamp = secondsSince1970();

@@ -66,7 +66,7 @@ export const provisionNewAttendanceForm = async (eventTitle: string, email: stri
           {
             createItem: {
               item: {
-                title: "Do not delete the Name and Email fields above or Gathr will not be able to track responses to this form. Also, be sure to generate your attendance link from Gathr (and not directly through this Google Form) in order to conveniently prefill the name and email of your respondents!",
+                title: "Do not delete the Name and Email fields above or Gathr will not be able to track responses to this form. Also, be sure to use the QR code provided by Gathr (and not directly link to this Google Form) in order to conveniently prefill the name and email of your respondents!",
                 textItem: {},
               },
               location: {index: 2},

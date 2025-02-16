@@ -12,6 +12,8 @@ import {onSchedule} from "firebase-functions/scheduler";
 import {UserRecord} from "firebase-functions/v1/auth";
 import {onCall, HttpsError, onRequest} from "firebase-functions/https";
 import {instagram, INSTAGRAM_APP_SECRET, INSTAGRAM_WEBHOOK_VERIFY_TOKEN} from "./constants";
+import {AuthData} from "firebase-functions/tasks";
+import {FieldValue} from "firebase-admin/firestore";
 
 /*
 Custom Claims reference:
@@ -21,7 +23,8 @@ il: number - Number of seconds after the Unix epoch before the last post was mad
 in: boolean - Whether push notifications for new IG post NOT allowed (can be undefined)
 */
 
-const setIgProfileMappingsFromToken = async (tok: string, universityDomain: string) => {
+const setIgProfileMappingsFromTokenAndJoinSelf = async (tok: string, universityDomain: string, authObj: AuthData) => {
+  if (authObj.token.email === undefined) throw new Error("Undefined email");
   const profileUrl = `https://graph.instagram.com/v22.0/me?fields=user_id,username,name,profile_picture_url,biography&access_token=${tok}`;
   const resp = await fetch(profileUrl, {method: "GET"});
   const respJson = await resp.json();
@@ -31,6 +34,38 @@ const setIgProfileMappingsFromToken = async (tok: string, universityDomain: stri
     const storagePath = `profilePics/${respJson.user_id}`;
     const bucket = storage.bucket();
     const file = bucket.file(storagePath);
+    const joinOwnOrg = async () => {
+      const memberMappingCollection = firestore.collection("memberMappings");
+      const memberSnapshot = await memberMappingCollection
+        .where("by", "==", authObj.token.email)
+        .where("on", "==", respJson.user_id)
+        .get();
+      if (!memberSnapshot.empty) {
+        return;
+      }
+      const batch = firestore.batch();
+      batch.create(
+        memberMappingCollection.doc(),
+        {
+          by: authObj.token.email,
+          on: respJson.user_id,
+          at: FieldValue.serverTimestamp(),
+        },
+      );
+      batch.update(
+        firestore.collection("users").doc(authObj.token.uid),
+        {joinedCount: FieldValue.increment(1)},
+      );
+      batch.update(
+        firestore.collection("igProfileMappings").doc(respJson.user_id),
+        {memberCount: FieldValue.increment(1)},
+      );
+      batch.update(
+        firestore.collection("memberLists").doc(respJson.user_id),
+        {memberList: FieldValue.arrayUnion(authObj.token.email)},
+      );
+      await batch.commit();
+    };
     await Promise.all([
       firestore.collection("igProfileMappings").doc(respJson.user_id).set({
         username: respJson.username,
@@ -46,6 +81,7 @@ const setIgProfileMappingsFromToken = async (tok: string, universityDomain: stri
         {merge: true}
       ),
       file.save(imageBuffer),
+      joinOwnOrg(),
     ]);
   }
 };
@@ -102,7 +138,7 @@ export const instagramExchangeToken = onCall({secrets: [INSTAGRAM_APP_SECRET]}, 
         ig: tok,
         ie: secondsSince1970() + expiresIn,
       }),
-      setIgProfileMappingsFromToken(tok, getUniversityDomain(authObj)),
+      setIgProfileMappingsFromTokenAndJoinSelf(tok, getUniversityDomain(authObj), authObj),
     ]);
   }
   return {
