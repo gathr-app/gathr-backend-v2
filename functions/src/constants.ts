@@ -8,6 +8,10 @@ export const instagram = {
   INSTAGRAM_REDIRECT_URI: "https://getgathr.app/oauth/create",
 };
 
+export const TIMEZONE_MAPPINGS: Record<string, string> = {
+  "ufl.edu": "America/New_York",
+};
+
 export const allMajors = [
   "Accounting",
   "Advertising",

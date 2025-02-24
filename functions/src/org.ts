@@ -1,11 +1,12 @@
 import {CallableRequest, HttpsError, onCall, onRequest} from "firebase-functions/https";
-import {assertAllKeys, assertLoggedIn, validateArg, firestore, storage, getUserId, getUniversityDomain, auth, provisionNewAttendanceForm, getFormFiles, retrieveFormResponsesHelper, saveFormDataHelper, deleteDriveFile, secondsSince1970} from "./utils";
+import {assertAllKeys, assertLoggedIn, validateArg, firestore, storage, getIgUserFromAuth, getUniversityDomain, auth, provisionNewAttendanceForm, getFormFiles, retrieveFormResponsesHelper, saveFormDataHelper, deleteDriveFile, secondsSince1970, sendPushNotifToMemberList, getUserTimeZone} from "./utils";
 import {allMajorsSet, allTagsSet} from "./constants";
 import {FieldValue} from "firebase-admin/firestore";
 import {getDownloadURL} from "firebase-admin/storage";
 import {google} from "googleapis";
 import {onSchedule} from "firebase-functions/scheduler";
 import {UserRecord} from "firebase-admin/auth";
+import {AuthData} from "firebase-functions/tasks";
 
 export const makeFolder = onRequest({cors: true, serviceAccount: "gathr-events@gathr-v2-3afca.iam.gserviceaccount.com"}, async (_, res) => {
   const googleAuth = new google.auth.GoogleAuth({
@@ -52,6 +53,114 @@ const imageDownloadHelper = async (imageUrl: string, userId: string, igId: strin
   return downloadUrl;
 };
 
+// const formatTimeLocal = (date: number, tz: string) => {
+//   return new Intl.DateTimeFormat("en-US", {
+//     timeZone: tz,
+//     hour: "2-digit",
+//     minute: "2-digit",
+//     hour12: true,
+//   }).format(date);
+// };
+
+const formatDateLocal = (date: number, tz: string) => {
+  return new Intl.DateTimeFormat("en-US", {
+    timeZone: tz,
+    month: "short",
+    day: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+  }).format(date);
+};
+
+const sendCreateUpdateDeleteMessage = async (mode: "create" | "update" | "delete", authObj: AuthData, igUserId: string, igName: string, updateMessage: string, title: string, location: string, startDate: number, endDate: number, oldTitle?: string, oldLocation?: string, oldStart?: number, oldEnd?: number): Promise<boolean> => {
+  try {
+    const memberListDoc = await firestore.collection("memberLists").doc(igUserId).get();
+    const memberListData = memberListDoc.data();
+    if (memberListData === undefined) return false;
+    const memberList = memberListData.memberList as string[];
+    const tz = getUserTimeZone(authObj);
+    /* eslint-disable @typescript-eslint/no-non-null-assertion */
+    const msgData: Record<string, string> = mode === "create" ? {
+      mode: "respondCreate",
+      igUserId: igUserId,
+      title: title,
+      location: location,
+      startDate: String(startDate),
+      endDate: String(endDate),
+    } : mode === "update" ? {
+      mode: "respondUpdate",
+      igUserId: igUserId,
+      title: title,
+      location: location,
+      startDate: String(startDate),
+      endDate: String(endDate),
+      oldTitle: oldTitle!,
+      oldLocation: oldLocation!,
+      oldStart: String(oldStart!),
+      oldEnd: String(oldEnd!),
+    } : {
+      mode: "respondDelete",
+      igUserId: igUserId,
+      oldTitle: oldTitle!,
+      oldLocation: oldLocation!,
+      oldStart: String(oldStart!),
+      oldEnd: String(oldEnd!),
+    };
+    /* eslint-enable @typescript-eslint/no-non-null-assertion */
+    let msgNotification;
+    if (mode === "create") {
+      msgNotification = {
+        title: `[New Event from ${igName}] ${title} is happening on ${formatDateLocal(startDate, tz)}`,
+        body: "Click to RSVP!",
+      };
+    } else if (mode === "update") {
+      const timeChange =
+        startDate === oldStart && endDate === oldEnd ? null :
+          startDate === oldStart ? "Event duration changed" :
+            `Rescheduled to ${formatDateLocal(startDate, tz)}`;
+      const locationChange = location === oldLocation ? null : location;
+      const changeMsg =
+        timeChange === null && locationChange === null ? "" : // frontend should not allow this
+          timeChange === null ? `Location changed to ${locationChange}. Please click to RSVP again.` :
+            locationChange === null ? `${timeChange}. Please click to RSVP again.` :
+              `${timeChange} and location changed to ${locationChange}. Please click to RSVP again.`;
+      const changeMsgWithUpdateMsg = updateMessage === "" ? changeMsg : `${changeMsg}\nOrganizer message: ${updateMessage}`;
+      msgNotification = {
+        title: `[Event Update by ${igName}] ${title}`,
+        body: changeMsgWithUpdateMsg,
+      };
+    } else {
+      msgNotification = {
+        title: `[Event Canceled by ${igName}] ${title}`,
+        body: `Organizer message: ${updateMessage}`,
+      };
+    }
+    await sendPushNotifToMemberList(memberList, {
+      notification: msgNotification,
+      data: msgData,
+      android: {
+        priority: "high",
+      },
+      apns: {
+        payload: {
+          aps: {
+            sound: "default",
+            contentAvailable: true,
+            category: "RSVP_POST",
+          },
+        },
+        headers: {
+          "apns-push-type": "alert",
+          "apns-priority": "10",
+        },
+      },
+    });
+    return true;
+  } catch {
+    return false;
+  }
+};
+
 const createUpdatePostCommon = async (req: CallableRequest): Promise<{
   igMediaId: string,
   igUserId: string,
@@ -64,6 +173,7 @@ const createUpdatePostCommon = async (req: CallableRequest): Promise<{
   tags: string[],
   permalink: string,
   universityDomain: string,
+  igName: string,
 }> => {
   const authObj = assertLoggedIn(req.auth);
   const universityDomain = getUniversityDomain(authObj);
@@ -108,17 +218,17 @@ const createUpdatePostCommon = async (req: CallableRequest): Promise<{
     return true;
   });
 
-  const userId = await getUserId(authObj);
+  const {igUserId, igName} = await getIgUserFromAuth(authObj);
 
   const downloadUrlPromises: Promise<string>[] = [];
   imageUrls.forEach((imageUrl, idx) => {
-    downloadUrlPromises.push(imageDownloadHelper(imageUrl, userId, igId, idx));
+    downloadUrlPromises.push(imageDownloadHelper(imageUrl, igUserId, igId, idx));
   });
   const downloadUrls = await Promise.all(downloadUrlPromises);
 
   return {
     igMediaId: igId,
-    igUserId: userId,
+    igUserId: igUserId,
     title,
     description,
     imageUrls: downloadUrls,
@@ -128,11 +238,14 @@ const createUpdatePostCommon = async (req: CallableRequest): Promise<{
     tags,
     permalink,
     universityDomain,
+    igName,
   };
 };
 
 export const createPost = onCall({serviceAccount: "gathr-events@gathr-v2-3afca.iam.gserviceaccount.com"}, async (req) => {
-  const postPartialData = await createUpdatePostCommon(req);
+  const authObj = assertLoggedIn(req.auth);
+  const postPartialData_ = await createUpdatePostCommon(req);
+  const {igName, ...postPartialData} = postPartialData_;
   const postDoc = await firestore.collection("posts").add({
     ...postPartialData,
     createdAt: FieldValue.serverTimestamp(),
@@ -155,20 +268,24 @@ export const createPost = onCall({serviceAccount: "gathr-events@gathr-v2-3afca.i
   if (!formId) {
     throw new HttpsError("internal", "Failed to create Google Form");
   }
+  await sendCreateUpdateDeleteMessage("create", authObj, postPartialData.igUserId, igName, String(req.data.updateMessage), postPartialData.title, postPartialData.location, postPartialData.startDate, postPartialData.endDate);
   return postDoc.id;
 });
 
 export const updatePost = onCall(async (req) => {
-  const postPartialData = await createUpdatePostCommon(req);
+  const authObj = assertLoggedIn(req.auth);
+  const postPartialData_ = await createUpdatePostCommon(req);
+  const {igName, ...postPartialData} = postPartialData_;
   const snapshot = await firestore.collection("posts").where("igMediaId", "==", postPartialData.igMediaId).get();
   if (snapshot.docs.length !== 1) {
     throw new HttpsError("invalid-argument", `Inconsistent length ${snapshot.docs.length} found`);
   }
   const doc = snapshot.docs[0];
-  if (postPartialData.igUserId !== doc.data().igUserId) {
+  const docData = doc.data();
+  if (postPartialData.igUserId !== docData.igUserId) {
     throw new HttpsError("permission-denied", "Not allowed to access this ID");
   }
-  await firestore.collection("posts").doc(doc.id).update({
+  await doc.ref.update({
     ...postPartialData,
     iCalSequence: FieldValue.increment(1),
   });
@@ -188,6 +305,7 @@ export const updatePost = onCall(async (req) => {
     tentative: [],
     notResponded: allAttendees,
   });
+  await sendCreateUpdateDeleteMessage("update", authObj, postPartialData.igUserId, igName, String(req.data.updateMessage), postPartialData.title, postPartialData.location, postPartialData.startDate, postPartialData.endDate, docData.title, docData.location, docData.startDate, docData.endDate);
   return doc.id;
 });
 
@@ -196,18 +314,19 @@ export const deletePost = onCall(async (req) => {
   assertAllKeys(req.data, ["igId"]);
   const igId = String(req.data.igId);
   validateArg(igId, "igId", (arg) => /^\d+$/.test(arg as string));
-  const userId = await getUserId(authObj);
+  const {igUserId, igName} = await getIgUserFromAuth(authObj);
   const snapshot = await firestore.collection("posts").where("igMediaId", "==", igId).get();
   if (snapshot.docs.length !== 1) {
     throw new HttpsError("invalid-argument", `Inconsistent length ${snapshot.docs.length} found`);
   }
   const doc = snapshot.docs[0];
-  if (userId !== doc.data().igUserId) {
+  const docData = doc.data();
+  if (igUserId !== docData.igUserId) {
     throw new HttpsError("permission-denied", "Not allowed to access this ID");
   }
   const batch = firestore.batch();
   batch.delete(
-    firestore.collection("posts").doc(doc.id),
+    doc.ref,
     {exists: true},
   );
   batch.delete(
@@ -215,82 +334,8 @@ export const deletePost = onCall(async (req) => {
     {exists: true},
   );
   await batch.commit();
+  await sendCreateUpdateDeleteMessage("delete", authObj, igUserId, igName, String(req.data.updateMessage), "", "", 0, 0, docData.title, docData.location, docData.startDate, docData.endDate);
   return true;
-});
-
-const rsvpHelper = async (docId: string, email: string | undefined, rsvpStatus: "accepted" | "declined" | "tentative") => {
-  if (email === undefined) {
-    throw new HttpsError("internal", "Email undefined");
-  }
-  await firestore.collection("attendances").doc(docId).update({
-    accepted: rsvpStatus === "accepted" ? FieldValue.arrayUnion(email) : FieldValue.arrayRemove(email),
-    declined: rsvpStatus === "declined" ? FieldValue.arrayUnion(email) : FieldValue.arrayRemove(email),
-    tentative: rsvpStatus === "tentative" ? FieldValue.arrayUnion(email) : FieldValue.arrayRemove(email),
-    notResponded: FieldValue.arrayRemove(email),
-  });
-};
-
-export const rsvpWebhook = onRequest(
-  {cors: true},
-  async (req, res) => {
-    console.log(JSON.stringify(req.body));
-    const senderEmail = req.body.payload?.sender as string | undefined;
-    if (senderEmail === undefined) {
-      throw new Error(`Could not find sender: ${JSON.stringify(req.body)}`);
-    }
-    const bodyCalendar = req.body.payload?.["body-calendar"] as string | undefined;
-    if (bodyCalendar === undefined) {
-      throw new Error(`Could not find ICS: ${JSON.stringify(req.body)}`);
-    }
-    const uidRegex = /UID:([a-zA-Z0-9]{20})@getgathr\.app/;
-    const matchUid = bodyCalendar.match(uidRegex);
-    let uid;
-    if (matchUid && matchUid[1]) {
-      uid = matchUid[1];
-    } else {
-      throw new Error(`Could not find ICS UID: ${JSON.stringify(req.body)}`);
-    }
-    let rsvpStatus: "accepted" | "declined" | "tentative";
-    if (bodyCalendar.includes("PARTSTAT=ACCEPTED")) {
-      rsvpStatus = "accepted";
-    } else if (bodyCalendar.includes("PARTSTAT=DECLINED")) {
-      rsvpStatus = "declined";
-    } else if (bodyCalendar.includes("PARTSTAT=TENTATIVE")) {
-      rsvpStatus = "tentative";
-    } else {
-      throw new Error(`Could not find ICS PARTSTAT: ${JSON.stringify(req.body)}`);
-    }
-    const doc = await firestore.collection("posts").doc(uid).get();
-    const data = doc.data();
-    if (data === undefined) {
-      throw new HttpsError("invalid-argument", "Post does not exist. It may have been deleted.");
-    }
-    if (data.universityDomain !== senderEmail.split("@")?.[1]) {
-      throw new HttpsError("permission-denied", "Not allowed to access this university");
-    }
-    await rsvpHelper(uid, senderEmail, rsvpStatus);
-    res.status(200).send(`${senderEmail} status: ${rsvpStatus} for ${uid}`);
-  }
-);
-
-export const rsvpManual = onCall(async (req) => {
-  const authObj = assertLoggedIn(req.auth);
-  assertAllKeys(req.data, ["docId", "rsvpStatus"]);
-  const docId = String(req.data.docId);
-  const rsvpStatus_ = String(req.data.rsvpStatus);
-  if (!(["accepted", "declined", "tentative"]).includes(rsvpStatus_)) {
-    throw new HttpsError("invalid-argument", `Invalid RSVP Status ${rsvpStatus_}`);
-  }
-  const doc = await firestore.collection("posts").doc(docId).get();
-  const data = doc.data();
-  if (data === undefined) {
-    throw new HttpsError("invalid-argument", "Post does not exist. It may have been deleted.");
-  }
-  if (data.universityDomain !== getUniversityDomain(authObj)) {
-    throw new HttpsError("permission-denied", "Not allowed to access this university");
-  }
-  const rsvpStatus = rsvpStatus_ as "accepted" | "declined" | "tentative";
-  await rsvpHelper(docId, authObj.token.email, rsvpStatus);
 });
 
 export const updateOrg = onCall(async (req) => {
@@ -315,7 +360,7 @@ export const updateOrg = onCall(async (req) => {
     return true;
   });
   validateArg(createPostNotifs, "createPostNotifs", (arg) => typeof arg === "boolean" || arg === undefined);
-  const userId = await getUserId(authObj);
+  const {igUserId} = await getIgUserFromAuth(authObj);
   const newData: { [key: string]: unknown } = {};
   if (majors !== undefined) {
     newData.majors = majors;
@@ -333,7 +378,7 @@ export const updateOrg = onCall(async (req) => {
     await auth.setCustomUserClaims(authObj.uid, newClaims);
   }
   if (Object.keys(newData).length === 0) return;
-  await firestore.collection("igProfileMappings").doc(userId).update(newData);
+  await firestore.collection("igProfileMappings").doc(igUserId).update(newData);
 });
 
 // ***** REMOVED *****
