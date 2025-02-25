@@ -72,7 +72,7 @@ const formatDateLocal = (date: number, tz: string) => {
   }).format(date);
 };
 
-const sendCreateUpdateDeleteMessage = async (mode: "create" | "update" | "delete", authObj: AuthData, igUserId: string, igName: string, updateMessage: string, title: string, location: string, startDate: number, endDate: number, oldTitle?: string, oldLocation?: string, oldStart?: number, oldEnd?: number): Promise<boolean> => {
+const sendCreateUpdateDeleteMessage = async (mode: "create" | "update" | "delete", authObj: AuthData, igUserId: string, docId: string, igName: string, updateMessage: string, title: string, location: string, startDate: number, endDate: number, oldTitle?: string, oldLocation?: string, oldStart?: number, oldEnd?: number): Promise<boolean> => {
   try {
     const memberListDoc = await firestore.collection("memberLists").doc(igUserId).get();
     const memberListData = memberListDoc.data();
@@ -83,6 +83,7 @@ const sendCreateUpdateDeleteMessage = async (mode: "create" | "update" | "delete
     const msgData: Record<string, string> = mode === "create" ? {
       mode: "respondCreate",
       igUserId: igUserId,
+      docId: docId,
       title: title,
       location: location,
       startDate: String(startDate),
@@ -90,6 +91,7 @@ const sendCreateUpdateDeleteMessage = async (mode: "create" | "update" | "delete
     } : mode === "update" ? {
       mode: "respondUpdate",
       igUserId: igUserId,
+      docId: docId,
       title: title,
       location: location,
       startDate: String(startDate),
@@ -101,6 +103,7 @@ const sendCreateUpdateDeleteMessage = async (mode: "create" | "update" | "delete
     } : {
       mode: "respondDelete",
       igUserId: igUserId,
+      docId: docId,
       oldTitle: oldTitle!,
       oldLocation: oldLocation!,
       oldStart: String(oldStart!),
@@ -268,7 +271,7 @@ export const createPost = onCall({serviceAccount: "gathr-events@gathr-v2-3afca.i
   if (!formId) {
     throw new HttpsError("internal", "Failed to create Google Form");
   }
-  await sendCreateUpdateDeleteMessage("create", authObj, postPartialData.igUserId, igName, String(req.data.updateMessage), postPartialData.title, postPartialData.location, postPartialData.startDate, postPartialData.endDate);
+  await sendCreateUpdateDeleteMessage("create", authObj, postPartialData.igUserId, postDoc.id, igName, String(req.data.updateMessage), postPartialData.title, postPartialData.location, postPartialData.startDate, postPartialData.endDate);
   return postDoc.id;
 });
 
@@ -305,7 +308,7 @@ export const updatePost = onCall(async (req) => {
     tentative: [],
     notResponded: allAttendees,
   });
-  await sendCreateUpdateDeleteMessage("update", authObj, postPartialData.igUserId, igName, String(req.data.updateMessage), postPartialData.title, postPartialData.location, postPartialData.startDate, postPartialData.endDate, docData.title, docData.location, docData.startDate, docData.endDate);
+  await sendCreateUpdateDeleteMessage("update", authObj, postPartialData.igUserId, doc.id, igName, String(req.data.updateMessage), postPartialData.title, postPartialData.location, postPartialData.startDate, postPartialData.endDate, docData.title, docData.location, docData.startDate, docData.endDate);
   return doc.id;
 });
 
@@ -334,7 +337,7 @@ export const deletePost = onCall(async (req) => {
     {exists: true},
   );
   await batch.commit();
-  await sendCreateUpdateDeleteMessage("delete", authObj, igUserId, igName, String(req.data.updateMessage), "", "", 0, 0, docData.title, docData.location, docData.startDate, docData.endDate);
+  await sendCreateUpdateDeleteMessage("delete", authObj, igUserId, doc.id, igName, String(req.data.updateMessage), "", "", 0, 0, docData.title, docData.location, docData.startDate, docData.endDate);
   return true;
 });
 

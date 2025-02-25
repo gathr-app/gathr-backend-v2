@@ -144,7 +144,7 @@ export const addEvent = onCall(async (req) => {
     throw new HttpsError("internal", "Undefined email");
   }
   const rsvpMode = req.data.rsvpMode = String(req.data.rsvpMode ?? "accepted");
-  if (!["accepted", "tentative", "declined", "notResponded"].includes(rsvpMode)) {
+  if (!["accepted", "tentative", "declined"].includes(rsvpMode)) {
     throw new HttpsError("invalid-argument", `Invalid RSVP argument: ${rsvpMode}`);
   }
   const docId = String(req.data.docId);
