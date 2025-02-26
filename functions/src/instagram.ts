@@ -66,6 +66,13 @@ const setIgProfileMappingsFromTokenAndJoinSelf = async (tok: string, universityD
       );
       await batch.commit();
     };
+    try {
+      await firestore.collection("igProfileMappings").doc(respJson.user_id).create({
+        memberCount: 0,
+        majors: [],
+        tags: [],
+      });
+    } catch {}
     await Promise.all([
       firestore.collection("igProfileMappings").doc(respJson.user_id).set({
         username: respJson.username,
@@ -77,7 +84,7 @@ const setIgProfileMappingsFromTokenAndJoinSelf = async (tok: string, universityD
       firestore.collection("memberLists").doc(respJson.user_id).create({
         memberList: [],
       }).catch(() => Promise.resolve()),
-      firestore.collection("allOrgs").doc("allOrgs").set(
+      firestore.collection("allOrgs").doc(getUniversityDomain(authObj)).set(
         {[respJson.username]: respJson.user_id},
         {merge: true}
       ),
