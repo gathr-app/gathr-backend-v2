@@ -71,7 +71,8 @@ const setIgProfileMappingsFromTokenAndJoinSelf = async (tok: string, universityD
         username: respJson.username,
         name: respJson.name ?? null,
         bio: respJson.biography ?? null,
-        universityDomain: universityDomain, // memberCount, majors, tags need to be defaulted client-side
+        universityDomain: universityDomain,
+        mostRecentAdmin: authObj.token.email // memberCount, majors, tags need to be defaulted client-side
       }, {merge: true}),
       firestore.collection("memberLists").doc(respJson.user_id).create({
         memberList: [],

@@ -1,12 +1,16 @@
 import {CallableRequest, HttpsError, onCall, onRequest} from "firebase-functions/https";
 import {assertAllKeys, assertLoggedIn, validateArg, firestore, storage, getIgUserFromAuth, getUniversityDomain, auth, provisionNewAttendanceForm, getFormFiles, retrieveFormResponsesHelper, saveFormDataHelper, deleteDriveFile, secondsSince1970, sendPushNotifToMemberList, getUserTimeZone} from "./utils";
-import {allMajorsSet, allTagsSet} from "./constants";
+import {allMajorsSet, allTagsSet, EMAIL_APP_PASSWORD} from "./constants";
 import {FieldValue} from "firebase-admin/firestore";
 import {getDownloadURL} from "firebase-admin/storage";
 import {google} from "googleapis";
 import {onSchedule} from "firebase-functions/scheduler";
 import {UserRecord} from "firebase-admin/auth";
 import {AuthData} from "firebase-functions/tasks";
+import * as nodemailer from "nodemailer";
+
+import qrcode = require("qrcode-generator");
+import Mail = require("nodemailer/lib/mailer");
 
 export const makeFolder = onRequest({cors: true, serviceAccount: "gathr-events@gathr-v2-3afca.iam.gserviceaccount.com"}, async (_, res) => {
   const googleAuth = new google.auth.GoogleAuth({
@@ -36,6 +40,90 @@ export const makeFolder = onRequest({cors: true, serviceAccount: "gathr-events@g
     c += 1;
   }
   res.status(200).send(`Deleted ${c} files`);
+});
+
+const sendAttendanceFormMail = async (authObj: AuthData, formId: string, title: string) => {
+  const transporter = nodemailer.createTransport({
+    service: "gmail",
+    auth: {
+      user: "gathrteamuf@gmail.com",
+      pass: process.env.EMAIL_APP_PASSWORD,
+    },
+  });
+
+  const gathrFormUrl = `https://getgathr.app/app/home?formId=${formId}`;
+  const googleFormUrl = `https://docs.google.com/forms/d/${formId}/viewform`;
+  const qr = qrcode(6, "M"); // code type 6 with medium
+  qr.addData(gathrFormUrl);
+  qr.make();
+  const pngData: string = qr.createDataURL(8, 16).replace("image/gif", "image/png");
+
+  const mailOptions: Mail.Options = {
+    from: "gathrteamuf@gmail.com",
+    to: authObj.token.email,
+    subject: `${title} - Event Created`,
+    html: `
+<div style="font-family: Arial, sans-serif; max-width: 600px; margin: auto;">
+<img src="${pngData}" alt="QR Code" style="max-width: 100%; height: auto; margin-right: auto; margin-left: auto; display: block;" />
+<h2 style="margin-top: 20px;">${title} - Event Successfully Created</h2>
+<p>The QR code above can be used to test the auto-filling attendance form. It has also been sent as an attachment for your convenience.</p>
+<p>
+  You can access the attendance form at:<br>
+  <a href="${gathrFormUrl}" target="_blank" style="color: #007bff; text-decoration: none;">${gathrFormUrl}</a>
+</p>
+<p>This link resolves to the same QR code, so you may also generate your own QR code using it.</p>
+<p>
+  If you need to view attendance responses directly, you can access the underlying Google Form at:<br>
+  <a href="${googleFormUrl}" target="_blank" style="color: #007bff; text-decoration: none;">${googleFormUrl}</a>
+</p>
+<p><strong>Important:</strong> Do not provide the raw Google Form link to attendees, as it will not autofill their name and email. Please use the Gathr attendance form link above to ensure autofill functionality.</p>
+<p>
+  You can track attendance and RSVPs under the <strong>Create</strong> tab in the Gathr app. <br>
+  For a complete overview of attendance across all your events, visit the <strong>Settings</strong> tab.
+</p>
+</div>
+    `,
+    attachments: [
+      {
+        filename: `${title.toLowerCase().replaceAll(" ", "-")}.png`,
+        content: pngData.split(",")[1],
+        contentType: "image/png",
+        encoding: "base64",
+      },
+    ],
+  };
+  await transporter.sendMail(mailOptions);
+};
+
+export const sendMail = onCall({secrets: [EMAIL_APP_PASSWORD]}, async (req) => {
+  const authObj = assertLoggedIn(req.auth);
+  const transporter = nodemailer.createTransport({
+    service: "gmail",
+    auth: {
+      user: "gathrteamuf@gmail.com",
+      pass: process.env.EMAIL_APP_PASSWORD,
+    },
+  });
+  let mailOptions: Mail.Options;
+  if (req.data.mode === "attendance") {
+    mailOptions = {
+      from: "gathrteamuf@gmail.com",
+      to: authObj.token.email,
+      subject: `${req.data.title} - Attendance`,
+      text: "Attendance data for this event is attached as a CSV file.",
+      attachments: [
+        {
+          filename: `${req.data.title.toLowerCase().replaceAll(" ", "-")}.csv`,
+          content: Buffer.from("\uFEFF" + req.data.csvContent).toString("base64"),
+          contentType: "text/csv; charset=utf-8",
+          encoding: "base64",
+        },
+      ],
+    };
+  } else {
+    return;
+  }
+  await transporter.sendMail(mailOptions);
 });
 
 const imageDownloadHelper = async (imageUrl: string, userId: string, igId: string, idx: number): Promise<string> => {
@@ -245,10 +333,14 @@ const createUpdatePostCommon = async (req: CallableRequest): Promise<{
   };
 };
 
-export const createPost = onCall({serviceAccount: "gathr-events@gathr-v2-3afca.iam.gserviceaccount.com"}, async (req) => {
+export const createPost = onCall({serviceAccount: "gathr-events@gathr-v2-3afca.iam.gserviceaccount.com", secrets: [EMAIL_APP_PASSWORD]}, async (req) => {
   const authObj = assertLoggedIn(req.auth);
   const postPartialData_ = await createUpdatePostCommon(req);
   const {igName, ...postPartialData} = postPartialData_;
+  const formId = await provisionNewAttendanceForm(postPartialData.title, req.auth?.token.email ?? "");
+  if (!formId) {
+    throw new HttpsError("internal", "Failed to create Attendance Form. Please delete this post and try again. If this issue persists, please contact us.");
+  }
   const postDoc = await firestore.collection("posts").add({
     ...postPartialData,
     createdAt: FieldValue.serverTimestamp(),
@@ -259,18 +351,17 @@ export const createPost = onCall({serviceAccount: "gathr-events@gathr-v2-3afca.i
   const memberData = doc.data();
   if (memberData === undefined) throw new HttpsError("internal", "Undefined member data");
   const memberList = memberData.memberList;
-  const formId = await provisionNewAttendanceForm(postPartialData.title, req.auth?.token.email ?? "");
-  await firestore.collection("attendances").doc(postDoc.id).create({
-    accepted: [],
-    declined: [],
-    tentative: [],
-    notResponded: memberList,
-    formId: formId,
-    startDateWithEntropy: postPartialData.startDate + Math.random(), // prevent collisions during pagination
-  });
-  if (!formId) {
-    throw new HttpsError("internal", "Failed to create Google Form");
-  }
+  await Promise.all([
+    firestore.collection("attendances").doc(postDoc.id).create({
+      accepted: [],
+      declined: [],
+      tentative: [],
+      notResponded: memberList,
+      formId: formId,
+      startDateWithEntropy: postPartialData.startDate + Math.random(), // prevent collisions during pagination
+    }),
+    sendAttendanceFormMail(authObj, formId, postPartialData.title),
+  ]);
   await sendCreateUpdateDeleteMessage("create", authObj, postPartialData.igUserId, postDoc.id, igName, String(req.data.updateMessage), postPartialData.title, postPartialData.location, postPartialData.startDate, postPartialData.endDate);
   return postDoc.id;
 });
