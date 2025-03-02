@@ -1,4 +1,3 @@
-import * as funcsV1 from "firebase-functions/v1";
 import {HttpsError, onCall} from "firebase-functions/https";
 import {FieldValue} from "firebase-admin/firestore";
 import {onSchedule} from "firebase-functions/scheduler";
@@ -6,8 +5,9 @@ import {onSchedule} from "firebase-functions/scheduler";
 import {assertAllKeys, assertLoggedIn, firestore, getUniversityDomain, secondsSince1970, validateArg, auth} from "./utils";
 import {allTagsSet, allMajorsSet} from "./constants";
 
-export const userOnCreate = funcsV1.auth.user().onCreate((user) => {
-  firestore.collection("users").doc(user.uid).create({
+export const createUser = onCall((req) => {
+  const authObj = assertLoggedIn(req.auth);
+  firestore.collection("users").doc(authObj.uid).create({
     totalRsvps: 0,
     gradYear: String(new Date().getFullYear()),
     major: "Accounting",
@@ -165,7 +165,8 @@ export const addEvent = onCall(async (req) => {
 });
 
 export const uploadFcm = onCall(async (req) => {
-  const authObj = assertLoggedIn(req.auth);
+  const authObj = req.auth;
+  if (authObj === undefined) return;
   assertAllKeys(req.data, ["tok"]);
   const tok = String(req.data.tok);
   const collection = firestore.collection("fcmTokens");

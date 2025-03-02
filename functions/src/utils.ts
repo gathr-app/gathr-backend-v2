@@ -354,7 +354,8 @@ export const sendPushNotifToMemberList = async (memberList: string[], message: B
     });
     await Promise.all(promises);
     return true;
-  } catch {
+  } catch (error) {
+    console.warn(error);
     return false;
   }
 };

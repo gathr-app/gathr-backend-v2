@@ -11,6 +11,7 @@ export const instagram = {
 
 export const TIMEZONE_MAPPINGS: Record<string, string> = {
   "ufl.edu": "America/New_York",
+  "gmail.com": "America/New_York",
 };
 
 export const allMajors = [

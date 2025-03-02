@@ -247,7 +247,8 @@ const sendCreateUpdateDeleteMessage = async (mode: "create" | "update" | "delete
       },
     });
     return true;
-  } catch {
+  } catch (error) {
+    console.warn(error);
     return false;
   }
 };
@@ -362,6 +363,7 @@ export const createPost = onCall({serviceAccount: "gathr-events@gathr-v2-3afca.i
     }),
     sendAttendanceFormMail(authObj, formId, postPartialData.title),
   ]);
+  console.log("here");
   await sendCreateUpdateDeleteMessage("create", authObj, postPartialData.igUserId, postDoc.id, igName, String(req.data.updateMessage), postPartialData.title, postPartialData.location, postPartialData.startDate, postPartialData.endDate);
   return postDoc.id;
 });
