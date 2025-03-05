@@ -1,4 +1,3 @@
-import * as funcsV1 from "firebase-functions/v1";
 import {HttpsError, onCall} from "firebase-functions/https";
 import {FieldValue} from "firebase-admin/firestore";
 import {onSchedule} from "firebase-functions/scheduler";
@@ -6,8 +5,9 @@ import {onSchedule} from "firebase-functions/scheduler";
 import {assertAllKeys, assertLoggedIn, firestore, getUniversityDomain, secondsSince1970, validateArg, auth} from "./utils";
 import {allTagsSet, allMajorsSet} from "./constants";
 
-export const userOnCreate = funcsV1.auth.user().onCreate((user) => {
-  firestore.collection("users").doc(user.uid).create({
+export const createUser = onCall((req) => {
+  const authObj = assertLoggedIn(req.auth);
+  firestore.collection("users").doc(authObj.uid).create({
     totalRsvps: 0,
     gradYear: String(new Date().getFullYear()),
     major: "Accounting",
@@ -138,28 +138,35 @@ export const leaveOrg = onCall(async (req) => {
 
 export const addEvent = onCall(async (req) => {
   const authObj = assertLoggedIn(req.auth);
-  assertAllKeys(req.data, ["iCalUid"]);
+  assertAllKeys(req.data, ["docId"]);
   const email = authObj.token.email;
   if (email === undefined) {
     throw new HttpsError("internal", "Undefined email");
   }
   const rsvpMode = req.data.rsvpMode = String(req.data.rsvpMode ?? "accepted");
-  if (!["accepted", "tentative", "notResponded"].includes(rsvpMode)) {
+  if (!["accepted", "tentative", "declined"].includes(rsvpMode)) {
     throw new HttpsError("invalid-argument", `Invalid RSVP argument: ${rsvpMode}`);
   }
-  const iCalUid = String(req.data.iCalUid);
+  const docId = String(req.data.docId);
   const universityDomain = getUniversityDomain(authObj);
-  const postDocRef = firestore.collection("posts").doc(iCalUid);
+  const postDocRef = firestore.collection("posts").doc(docId);
   const doc = await postDocRef.get();
   if (doc.data()?.universityDomain !== universityDomain) {
-    throw new HttpsError("permission-denied", `User ${email} cannot join ${iCalUid}`);
+    throw new HttpsError("permission-denied", `User ${email} cannot join ${docId}`);
   }
-  const attendanceDocRef = firestore.collection("attendances").doc(iCalUid);
-  await attendanceDocRef.update({[rsvpMode]: FieldValue.arrayUnion(email)});
+  const attendanceDocRef = firestore.collection("attendances").doc(docId);
+  await attendanceDocRef.update({
+    accepted: FieldValue.arrayRemove(email),
+    declined: FieldValue.arrayRemove(email),
+    tentative: FieldValue.arrayRemove(email),
+    notResponded: FieldValue.arrayRemove(email),
+    [rsvpMode]: FieldValue.arrayUnion(email),
+  });
 });
 
 export const uploadFcm = onCall(async (req) => {
-  const authObj = assertLoggedIn(req.auth);
+  const authObj = req.auth;
+  if (authObj === undefined) return;
   assertAllKeys(req.data, ["tok"]);
   const tok = String(req.data.tok);
   const collection = firestore.collection("fcmTokens");
@@ -200,26 +207,48 @@ export const deleteUser = onCall(async (req) => {
   if (email === undefined) {
     throw new HttpsError("internal", "Undefined email");
   }
-  const batch = firestore.batch();
-  batch.delete(firestore.collection("users").doc(authObj.uid), {exists: true});
-  const [memberSnapshot, fcmSnapshot] = await Promise.all([
+  const promises: Promise<unknown>[] = [];
+  promises.push(firestore.collection("users").doc(authObj.uid).delete({exists: true}));
+  const [
+    memberSnapshot,
+    fcmSnapshot,
+    attendanceSnapshot1,
+    attendanceSnapshot2,
+    attendanceSnapshot3,
+    attendanceSnapshot4,
+  ] = await Promise.all([
     firestore.collection("memberMappings").where("by", "==", email).get(),
     firestore.collection("fcmTokens").where("user", "==", authObj.uid).get(),
+    firestore.collection("attendances").where("accepted", "array-contains", email).get(),
+    firestore.collection("attendances").where("declined", "array-contains", email).get(),
+    firestore.collection("attendances").where("tentative", "array-contains", email).get(),
+    firestore.collection("attendances").where("notResponded", "array-contains", email).get(),
   ]);
   memberSnapshot.docs.forEach((doc) => {
     const on = doc.data().on;
-    batch.delete(doc.ref, {exists: true});
-    batch.update(
-      firestore.collection("memberLists").doc(on),
-      {memberList: FieldValue.arrayRemove(email)},
-    );
-    batch.update(
-      firestore.collection("igProfileMappings").doc(on),
-      {memberCount: FieldValue.increment(-1)},
-    );
+    promises.push(doc.ref.delete({exists: true}));
+    promises.push(firestore.collection("memberLists").doc(on).update({
+      memberList: FieldValue.arrayRemove(email),
+    }));
+    promises.push(firestore.collection("igProfileMappings").doc(on).update({
+      memberCount: FieldValue.increment(-1),
+    }));
   });
   fcmSnapshot.docs.forEach((doc) => {
-    batch.delete(doc.ref);
+    promises.push(doc.ref.delete({exists: true}));
   });
-  await auth.deleteUser(authObj.uid);
+  attendanceSnapshot1.docs.forEach((doc) => {
+    promises.push(doc.ref.delete({exists: true}));
+  });
+  attendanceSnapshot2.docs.forEach((doc) => {
+    promises.push(doc.ref.delete({exists: true}));
+  });
+  attendanceSnapshot3.docs.forEach((doc) => {
+    promises.push(doc.ref.delete({exists: true}));
+  });
+  attendanceSnapshot4.docs.forEach((doc) => {
+    promises.push(doc.ref.delete({exists: true}));
+  });
+  promises.push(auth.deleteUser(authObj.uid));
+  await Promise.all(promises);
 });

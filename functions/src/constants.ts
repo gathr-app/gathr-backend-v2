@@ -2,10 +2,16 @@ import {defineSecret} from "firebase-functions/params";
 
 export const INSTAGRAM_APP_SECRET = defineSecret("INSTAGRAM_APP_SECRET");
 export const INSTAGRAM_WEBHOOK_VERIFY_TOKEN = defineSecret("INSTAGRAM_WEBHOOK_VERIFY_TOKEN");
+export const EMAIL_APP_PASSWORD = defineSecret("EMAIL_APP_PASSWORD");
 
 export const instagram = {
   INSTAGRAM_CLIENT_ID: "1289896682181359",
   INSTAGRAM_REDIRECT_URI: "https://getgathr.app/oauth/create",
+};
+
+export const TIMEZONE_MAPPINGS: Record<string, string> = {
+  "ufl.edu": "America/New_York",
+  "gmail.com": "America/New_York",
 };
 
 export const allMajors = [

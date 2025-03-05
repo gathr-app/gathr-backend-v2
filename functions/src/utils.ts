@@ -1,9 +1,9 @@
 import {AuthData} from "firebase-functions/tasks";
 import * as admin from "firebase-admin";
-import {HttpsError, FunctionsErrorCode} from "firebase-functions/https";
 import * as crypto from "crypto";
 import {BaseMessage} from "firebase-admin/lib/messaging/messaging-api";
 import {drive_v3, forms_v1, google} from "googleapis";
+import {TIMEZONE_MAPPINGS} from "./constants";
 
 export const ATTENDANCE_FOLDER_ID = "1AFAVeTY_oK680_GCVuUhd12l7bz6iU1N";
 
@@ -145,6 +145,7 @@ export const saveFormDataHelper = async (formId: string | null | undefined, form
       return str;
     };
     const batch = firestore.batch();
+    const emails = new Set<string>();
     for (const response of formData) {
       const formDocData: {
         name: string | null,
@@ -156,14 +157,20 @@ export const saveFormDataHelper = async (formId: string | null | undefined, form
         additionalData: {},
       };
       const answers = response.answers;
-      console.log(JSON.stringify(answers));
       if (!answers) {
         throw new Error("No answers found");
       }
+      let ignoreThisResp = false;
       for (const [key, val] of Object.entries(answers)) {
         if (val.questionId === "00000000") {
           formDocData.name = assertString(val.textAnswers?.answers?.[0]?.value);
         } else if (val.questionId === "00000001") {
+          const email = assertString(val.textAnswers?.answers?.[0]?.value);
+          if (emails.has(email)) {
+            ignoreThisResp = true;
+            break;
+          }
+          emails.add(email);
           formDocData.email = assertString(val.textAnswers?.answers?.[0]?.value);
         } else {
           const subAnswers = val.textAnswers?.answers;
@@ -176,10 +183,10 @@ export const saveFormDataHelper = async (formId: string | null | undefined, form
           }
         }
       }
+      if (ignoreThisResp) continue;
       if (formDocData.name === null || formDocData.email === null) {
         throw new Error("Either name or email is null");
       }
-      console.log("create batch");
       batch.set(
         firestore.collection("formResponses").doc(assertString(response.responseId)),
         {
@@ -206,19 +213,14 @@ export const messaging = admin.messaging();
 export const auth = admin.auth();
 export const storage = admin.storage();
 
-
-const httpsError = (code: FunctionsErrorCode, message: string): HttpsError => {
-  return new HttpsError(code, message);
-};
-
 export const assertAllKeys:
   (obj: object | null | undefined, keys: string[]) => void = (obj, keys) => {
     if (obj === null || obj === undefined) {
-      throw httpsError("invalid-argument", "Object is null or undefined");
+      throw new Error("Object is null or undefined");
     }
     for (const key of keys) {
       if (!(key in obj)) {
-        throw httpsError("invalid-argument", `Missing required key: ${key}`);
+        throw new Error(`Missing required key: ${key}`);
       }
     }
   };
@@ -226,10 +228,7 @@ export const assertAllKeys:
 export const assertLoggedIn:
   (auth: AuthData | undefined) => AuthData = (auth) => {
     if (!auth) {
-      throw httpsError(
-        "unauthenticated",
-        "You have to be signed in to view this resource",
-      );
+      throw new Error("You have to be signed in to view this resource");
     }
     return auth;
   };
@@ -244,31 +243,54 @@ export const validateArg = (
   validator: (arg: unknown) => boolean
 ): void => {
   if (!validator(arg)) {
-    throw httpsError("invalid-argument", `Validation failed for input ${key}: ${arg}`);
+    throw new Error(`Validation failed for input ${key}: ${arg}`);
   }
 };
 
-export const getUserId = async (authObj: AuthData): Promise<string> => {
+export const getIgUserFromAuth = async (authObj: AuthData): Promise<{
+  igUserId: string,
+  igUsername: string,
+  igName: string,
+}> => {
   const user = await auth.getUser(authObj.uid);
   const tok = user.customClaims?.ig;
   if (!tok) {
-    throw httpsError("unauthenticated", "No IG token found");
+    throw new Error("No IG token found");
   }
-  const igUrl = `https://graph.instagram.com/v22.0/me?fields=user_id&access_token=${tok}`;
+  const igUrl = `https://graph.instagram.com/v22.0/me?fields=user_id,username,name&access_token=${tok}`;
   const response = await fetch(igUrl, {method: "GET"});
   const respJson = await response.json();
   if (respJson.user_id === undefined) {
-    throw httpsError("permission-denied", "Could not find user ID associated with token");
+    throw new Error("Could not find user ID associated with token");
   }
-  return respJson.user_id;
+  if (respJson.username === undefined) {
+    throw new Error("Could not find username associated with token");
+  }
+  if (respJson.name === undefined) {
+    throw new Error("Could not find name associated with token");
+  }
+  return {
+    igUserId: respJson.user_id,
+    igUsername: respJson.username,
+    igName: respJson.name,
+  };
 };
 
 export const getUniversityDomain = (authObj: AuthData): string => {
   const email = authObj.token.email;
   if (!email) {
-    throw httpsError("unauthenticated", "Email not found");
+    throw new Error("Email not found");
   }
   return email.split("@")[1];
+};
+
+export const getUserTimeZone = (authObj: AuthData): string => {
+  const domain = getUniversityDomain(authObj);
+  const tz = TIMEZONE_MAPPINGS[domain];
+  if (tz === undefined) {
+    throw new Error("Could not find timezone");
+  }
+  return tz;
 };
 
 export const generateToken = (payload: object, secret: string): string => {
@@ -318,6 +340,31 @@ export const sendPushNotifToUid = async (uid: string, message: BaseMessage): Pro
     });
     return true;
   } catch {
+    return false;
+  }
+};
+
+export const sendPushNotifToMemberList = async (memberList: string[], message: BaseMessage): Promise<boolean> => {
+  try {
+    const chunkSize = 30;
+    const memberListChunks = Array.from({length: Math.ceil(memberList.length / chunkSize)}, (_, i) =>
+      memberList.slice(i * chunkSize, i * chunkSize + chunkSize)
+    );
+    const promises = memberListChunks.map(async (memberListChunk) => {
+      const uids = await Promise.all(
+        memberListChunk.map((email) => auth.getUserByEmail(email).then((user) => user.uid))
+      );
+      const snapshot = await firestore.collection("fcmTokens").where("user", "in", uids).get();
+      const tokens = snapshot.docs.map((doc) => doc.data().tok as string);
+      await messaging.sendEachForMulticast({
+        ...message,
+        tokens: tokens.slice(0, 500), // 500 token limit, likely never enforced since 30 people ~= 30 devices
+      });
+    });
+    await Promise.all(promises);
+    return true;
+  } catch (error) {
+    console.warn(error);
     return false;
   }
 };

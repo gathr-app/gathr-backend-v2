@@ -29,7 +29,7 @@ const setIgProfileMappingsFromTokenAndJoinSelf = async (tok: string, universityD
   const resp = await fetch(profileUrl, {method: "GET"});
   const respJson = await resp.json();
   if (respJson.user_id) {
-    const imageResp = await fetch(respJson.profile_picture_url);
+    const imageResp = await fetch(respJson.profile_picture_url ?? "https://api.dicebear.com/9.x/identicon/png?seed=George");
     const imageBuffer = Buffer.from(await imageResp.arrayBuffer());
     const storagePath = `profilePics/${respJson.user_id}`;
     const bucket = storage.bucket();
@@ -66,20 +66,36 @@ const setIgProfileMappingsFromTokenAndJoinSelf = async (tok: string, universityD
       );
       await batch.commit();
     };
+    try {
+      await firestore.collection("igProfileMappings").doc(respJson.user_id).create({
+        memberCount: 0,
+        majors: [],
+        tags: [],
+      });
+      // eslint-disable-next-line no-empty
+    } catch {}
     await Promise.all([
       firestore.collection("igProfileMappings").doc(respJson.user_id).set({
         username: respJson.username,
         name: respJson.name ?? null,
         bio: respJson.biography ?? null,
-        universityDomain: universityDomain, // memberCount, majors, tags need to be defaulted client-side
+        universityDomain: universityDomain,
+        mostRecentAdmin: authObj.token.email, // memberCount, majors, tags need to be defaulted client-side
       }, {merge: true}),
       firestore.collection("memberLists").doc(respJson.user_id).create({
         memberList: [],
       }).catch(() => Promise.resolve()),
-      firestore.collection("allOrgs").doc("allOrgs").set(
-        {[respJson.username]: respJson.user_id},
+      firestore.collection("allOrgs").doc(getUniversityDomain(authObj)).set(
+        {[respJson.user_id]: {
+          username: respJson.username,
+          bio: respJson.biography ?? null,
+          name: respJson.name ?? null,
+        }},
         {merge: true}
       ),
+      firestore.collection("allOrgsUpdates").doc(getUniversityDomain(authObj)).set({
+        update: new Date().getTime(),
+      }),
       file.save(imageBuffer),
       joinOwnOrg(),
     ]);
