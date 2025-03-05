@@ -207,26 +207,48 @@ export const deleteUser = onCall(async (req) => {
   if (email === undefined) {
     throw new HttpsError("internal", "Undefined email");
   }
-  const batch = firestore.batch();
-  batch.delete(firestore.collection("users").doc(authObj.uid), {exists: true});
-  const [memberSnapshot, fcmSnapshot] = await Promise.all([
+  const promises: Promise<unknown>[] = [];
+  promises.push(firestore.collection("users").doc(authObj.uid).delete({exists: true}));
+  const [
+    memberSnapshot,
+    fcmSnapshot,
+    attendanceSnapshot1,
+    attendanceSnapshot2,
+    attendanceSnapshot3,
+    attendanceSnapshot4,
+  ] = await Promise.all([
     firestore.collection("memberMappings").where("by", "==", email).get(),
     firestore.collection("fcmTokens").where("user", "==", authObj.uid).get(),
+    firestore.collection("attendances").where("accepted", "array-contains", email).get(),
+    firestore.collection("attendances").where("declined", "array-contains", email).get(),
+    firestore.collection("attendances").where("tentative", "array-contains", email).get(),
+    firestore.collection("attendances").where("notResponded", "array-contains", email).get(),
   ]);
   memberSnapshot.docs.forEach((doc) => {
     const on = doc.data().on;
-    batch.delete(doc.ref, {exists: true});
-    batch.update(
-      firestore.collection("memberLists").doc(on),
-      {memberList: FieldValue.arrayRemove(email)},
-    );
-    batch.update(
-      firestore.collection("igProfileMappings").doc(on),
-      {memberCount: FieldValue.increment(-1)},
-    );
+    promises.push(doc.ref.delete({exists: true}));
+    promises.push(firestore.collection("memberLists").doc(on).update({
+      memberList: FieldValue.arrayRemove(email),
+    }));
+    promises.push(firestore.collection("igProfileMappings").doc(on).update({
+      memberCount: FieldValue.increment(-1),
+    }));
   });
   fcmSnapshot.docs.forEach((doc) => {
-    batch.delete(doc.ref);
+    promises.push(doc.ref.delete({exists: true}));
   });
-  await auth.deleteUser(authObj.uid);
+  attendanceSnapshot1.docs.forEach((doc) => {
+    promises.push(doc.ref.delete({exists: true}));
+  });
+  attendanceSnapshot2.docs.forEach((doc) => {
+    promises.push(doc.ref.delete({exists: true}));
+  });
+  attendanceSnapshot3.docs.forEach((doc) => {
+    promises.push(doc.ref.delete({exists: true}));
+  });
+  attendanceSnapshot4.docs.forEach((doc) => {
+    promises.push(doc.ref.delete({exists: true}));
+  });
+  promises.push(auth.deleteUser(authObj.uid));
+  await Promise.all(promises);
 });

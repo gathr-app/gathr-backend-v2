@@ -223,7 +223,7 @@ const sendCreateUpdateDeleteMessage = async (mode: "create" | "update" | "delete
     } else {
       msgNotification = {
         title: `[Event Canceled by ${igName}] ${title}`,
-        body: `Organizer message: ${updateMessage}`,
+        body: updateMessage !== "" ? `Organizer message: ${updateMessage}` : "The event has been removed from your calendar.",
       };
     }
     await sendPushNotifToMemberList(memberList, {
@@ -360,16 +360,18 @@ export const createPost = onCall({serviceAccount: "gathr-events@gathr-v2-3afca.i
       notResponded: memberList,
       formId: formId,
       startDateWithEntropy: postPartialData.startDate + Math.random(), // prevent collisions during pagination
+      points: 0,
     }),
     sendAttendanceFormMail(authObj, formId, postPartialData.title),
   ]);
   console.log("here");
-  await sendCreateUpdateDeleteMessage("create", authObj, postPartialData.igUserId, postDoc.id, igName, String(req.data.updateMessage), postPartialData.title, postPartialData.location, postPartialData.startDate, postPartialData.endDate);
+  await sendCreateUpdateDeleteMessage("create", authObj, postPartialData.igUserId, postDoc.id, igName, "", postPartialData.title, postPartialData.location, postPartialData.startDate, postPartialData.endDate);
   return postDoc.id;
 });
 
 export const updatePost = onCall(async (req) => {
   const authObj = assertLoggedIn(req.auth);
+  validateArg(req.data.updateMessage, "updateMessage", (arg) => String(arg).length <= 500);
   const postPartialData_ = await createUpdatePostCommon(req);
   const {igName, ...postPartialData} = postPartialData_;
   const snapshot = await firestore.collection("posts").where("igMediaId", "==", postPartialData.igMediaId).get();
@@ -410,6 +412,7 @@ export const deletePost = onCall(async (req) => {
   assertAllKeys(req.data, ["igId"]);
   const igId = String(req.data.igId);
   validateArg(igId, "igId", (arg) => /^\d+$/.test(arg as string));
+  validateArg(req.data.updateMessage, "updateMessage", (arg) => String(arg).length <= 500);
   const {igUserId, igName} = await getIgUserFromAuth(authObj);
   const snapshot = await firestore.collection("posts").where("igMediaId", "==", igId).get();
   if (snapshot.docs.length !== 1) {
@@ -432,6 +435,18 @@ export const deletePost = onCall(async (req) => {
   await batch.commit();
   await sendCreateUpdateDeleteMessage("delete", authObj, igUserId, doc.id, igName, String(req.data.updateMessage), "", "", 0, 0, docData.title, docData.location, docData.startDate, docData.endDate);
   return true;
+});
+
+export const updatePoints = onCall(async (req) => {
+  const authObj = assertLoggedIn(req.auth);
+  const points = parseInt(req.data.points);
+  validateArg(points, "points", (arg) => !isNaN(arg as number));
+  const {igUserId} = await getIgUserFromAuth(authObj);
+  const doc = await firestore.collection("posts").doc(req.data.docId).get();
+  if (doc.data()?.igUserId !== igUserId) {
+    throw new HttpsError("permission-denied", "Not allowed to access this post");
+  }
+  await firestore.collection("attendances").doc(req.data.docId).update({points});
 });
 
 export const updateOrg = onCall(async (req) => {
@@ -530,6 +545,13 @@ export const deleteOldFormFiles = onSchedule("0 0 1 */6 *", async () => {
       setTimeout(res, 65000);
     }); // avoid rate limit
   }
+  console.log("Old forms deleted successfully.");
+  const oneYearAgo = new Date();
+  oneYearAgo.setFullYear(oneYearAgo.getFullYear() - 1);
+  const snapshot = await firestore.collection("formResponses").where("createdAt", "<=", oneYearAgo.getTime()).get();
+  const responseDeletePromises = snapshot.docs.map((doc) => doc.ref.delete());
+  await Promise.allSettled(responseDeletePromises);
+  console.log("Old form responses deleted successfully.");
 });
 
 export const getNamesForEmails = onCall(async (req) => {

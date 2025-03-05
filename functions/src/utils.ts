@@ -145,6 +145,7 @@ export const saveFormDataHelper = async (formId: string | null | undefined, form
       return str;
     };
     const batch = firestore.batch();
+    const emails = new Set<string>();
     for (const response of formData) {
       const formDocData: {
         name: string | null,
@@ -159,10 +160,17 @@ export const saveFormDataHelper = async (formId: string | null | undefined, form
       if (!answers) {
         throw new Error("No answers found");
       }
+      let ignoreThisResp = false;
       for (const [key, val] of Object.entries(answers)) {
         if (val.questionId === "00000000") {
           formDocData.name = assertString(val.textAnswers?.answers?.[0]?.value);
         } else if (val.questionId === "00000001") {
+          const email = assertString(val.textAnswers?.answers?.[0]?.value);
+          if (emails.has(email)) {
+            ignoreThisResp = true;
+            break;
+          }
+          emails.add(email);
           formDocData.email = assertString(val.textAnswers?.answers?.[0]?.value);
         } else {
           const subAnswers = val.textAnswers?.answers;
@@ -175,6 +183,7 @@ export const saveFormDataHelper = async (formId: string | null | undefined, form
           }
         }
       }
+      if (ignoreThisResp) continue;
       if (formDocData.name === null || formDocData.email === null) {
         throw new Error("Either name or email is null");
       }
