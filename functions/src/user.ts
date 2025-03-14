@@ -238,16 +238,16 @@ export const deleteUser = onCall(async (req) => {
     promises.push(doc.ref.delete({exists: true}));
   });
   attendanceSnapshot1.docs.forEach((doc) => {
-    promises.push(doc.ref.update({ accepted: FieldValue.arrayRemove(email) }));
+    promises.push(doc.ref.update({accepted: FieldValue.arrayRemove(email)}));
   });
   attendanceSnapshot2.docs.forEach((doc) => {
-    promises.push(doc.ref.update({ declined: FieldValue.arrayRemove(email) }));
+    promises.push(doc.ref.update({declined: FieldValue.arrayRemove(email)}));
   });
   attendanceSnapshot3.docs.forEach((doc) => {
-    promises.push(doc.ref.update({ tentative: FieldValue.arrayRemove(email) }));
+    promises.push(doc.ref.update({tentative: FieldValue.arrayRemove(email)}));
   });
   attendanceSnapshot4.docs.forEach((doc) => {
-    promises.push(doc.ref.update({ notResponded: FieldValue.arrayRemove(email) }));
+    promises.push(doc.ref.update({notResponded: FieldValue.arrayRemove(email)}));
   });
   promises.push(auth.deleteUser(authObj.uid));
   await Promise.all(promises);

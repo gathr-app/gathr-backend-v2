@@ -282,8 +282,8 @@ const createUpdatePostCommon = async (req: CallableRequest): Promise<{
   const permalink = String(req.data.permalink);
 
   validateArg(igId, "igId", (arg) => /^\d+$/.test(arg as string));
-  validateArg(title, "title", (arg) => (arg as string).length < 100 && (arg as string).length > 0);
-  validateArg(description, "description", (arg) => arg === null || (arg as string).length < 2000);
+  validateArg(title, "title", (arg) => (arg as string).length <= 100 && (arg as string).length > 0);
+  validateArg(description, "description", (arg) => arg === null || (arg as string).length <= 2500);
   validateArg(imageUrls, "imageUrls", (arg) => {
     if (!Array.isArray(arg)) return false;
     for (const item of arg) {
@@ -302,7 +302,7 @@ const createUpdatePostCommon = async (req: CallableRequest): Promise<{
     if (arg.length > 5) return false;
     return true;
   });
-  validateArg(location, "location", (arg) => (arg as string).length < 200);
+  validateArg(location, "location", (arg) => (arg as string).length <= 200);
   validateArg(permalink, "permalink", (arg) => {
     if (typeof arg !== "string" || arg.length > 100) return false;
     const url = new URL(arg);
@@ -364,7 +364,6 @@ export const createPost = onCall({serviceAccount: "gathr-events@gathr-v2-3afca.i
     }),
     sendAttendanceFormMail(authObj, formId, postPartialData.title),
   ]);
-  console.log("here");
   await sendCreateUpdateDeleteMessage("create", authObj, postPartialData.igUserId, postDoc.id, igName, "", postPartialData.title, postPartialData.location, postPartialData.startDate, postPartialData.endDate);
   return postDoc.id;
 });
