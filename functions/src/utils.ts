@@ -356,6 +356,7 @@ export const sendPushNotifToMemberList = async (memberList: string[], message: B
       );
       const snapshot = await firestore.collection("fcmTokens").where("user", "in", uids).get();
       const tokens = snapshot.docs.map((doc) => doc.data().tok as string);
+      console.log(tokens);
       await messaging.sendEachForMulticast({
         ...message,
         tokens: tokens.slice(0, 500), // 500 token limit, likely never enforced since 30 people ~= 30 devices

@@ -1,6 +1,6 @@
 import {CallableRequest, HttpsError, onCall, onRequest} from "firebase-functions/https";
 import {assertAllKeys, assertLoggedIn, validateArg, firestore, storage, getIgUserFromAuth, getUniversityDomain, auth, provisionNewAttendanceForm, getFormFiles, retrieveFormResponsesHelper, saveFormDataHelper, deleteDriveFile, secondsSince1970, sendPushNotifToMemberList, getUserTimeZone} from "./utils";
-import {allMajorsSet, allTagsSet, EMAIL_APP_PASSWORD} from "./constants";
+import {allCategoriesSet, allMajorsSet, allTagsSet, EMAIL_APP_PASSWORD} from "./constants";
 import {FieldValue} from "firebase-admin/firestore";
 import {getDownloadURL} from "firebase-admin/storage";
 import {google} from "googleapis";
@@ -237,7 +237,6 @@ const sendCreateUpdateDeleteMessage = async (mode: "create" | "update" | "delete
           aps: {
             sound: "default",
             contentAvailable: true,
-            category: "RSVP_POST",
           },
         },
         headers: {
@@ -456,8 +455,11 @@ export const updateOrg = onCall(async (req) => {
   validateArg(tags, "tags", (arg) => {
     if (arg === undefined) return true;
     if (!Array.isArray(arg)) return false;
+    if (arg.includes("Other") && arg.length !== 1) {
+      return false;
+    }
     for (const item of arg) {
-      if (!allTagsSet.has(item)) return false;
+      if (!allCategoriesSet.has(item)) return false;
     }
     return true;
   });
