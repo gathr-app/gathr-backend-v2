@@ -160,12 +160,8 @@ const formatDateLocal = (date: number, tz: string) => {
   }).format(date);
 };
 
-const sendCreateUpdateDeleteMessage = async (mode: "create" | "update" | "delete", authObj: AuthData, igUserId: string, docId: string, igName: string, updateMessage: string, title: string, location: string, startDate: number, endDate: number, oldTitle?: string, oldLocation?: string, oldStart?: number, oldEnd?: number): Promise<boolean> => {
+const sendCreateUpdateDeleteMessage = async (mode: "create" | "update" | "delete", recipients: string[], authObj: AuthData, igUserId: string, docId: string, igName: string, updateMessage: string, title: string, location: string, startDate: number, endDate: number, oldTitle?: string, oldLocation?: string, oldStart?: number, oldEnd?: number): Promise<boolean> => {
   try {
-    const memberListDoc = await firestore.collection("memberLists").doc(igUserId).get();
-    const memberListData = memberListDoc.data();
-    if (memberListData === undefined) return false;
-    const memberList = memberListData.memberList as string[];
     const tz = getUserTimeZone(authObj);
     /* eslint-disable @typescript-eslint/no-non-null-assertion */
     const msgData: Record<string, string> = mode === "create" ? {
@@ -226,7 +222,7 @@ const sendCreateUpdateDeleteMessage = async (mode: "create" | "update" | "delete
         body: updateMessage !== "" ? `Organizer message: ${updateMessage}` : "The event has been removed from your calendar.",
       };
     }
-    await sendPushNotifToMemberList(memberList, {
+    await sendPushNotifToMemberList(recipients, {
       notification: msgNotification,
       data: msgData,
       android: {
@@ -363,7 +359,7 @@ export const createPost = onCall({serviceAccount: "gathr-events@gathr-v2-3afca.i
     }),
     sendAttendanceFormMail(authObj, formId, postPartialData.title),
   ]);
-  await sendCreateUpdateDeleteMessage("create", authObj, postPartialData.igUserId, postDoc.id, igName, "", postPartialData.title, postPartialData.location, postPartialData.startDate, postPartialData.endDate);
+  await sendCreateUpdateDeleteMessage("create", memberList, authObj, postPartialData.igUserId, postDoc.id, igName, "", postPartialData.title, postPartialData.location, postPartialData.startDate, postPartialData.endDate);
   return postDoc.id;
 });
 
@@ -401,7 +397,7 @@ export const updatePost = onCall(async (req) => {
     tentative: [],
     notResponded: allAttendees,
   });
-  await sendCreateUpdateDeleteMessage("update", authObj, postPartialData.igUserId, doc.id, igName, String(req.data.updateMessage), postPartialData.title, postPartialData.location, postPartialData.startDate, postPartialData.endDate, docData.title, docData.location, docData.startDate, docData.endDate);
+  await sendCreateUpdateDeleteMessage("update", allAttendees, authObj, postPartialData.igUserId, doc.id, igName, String(req.data.updateMessage), postPartialData.title, postPartialData.location, postPartialData.startDate, postPartialData.endDate, docData.title, docData.location, docData.startDate, docData.endDate);
   return doc.id;
 });
 
@@ -421,6 +417,15 @@ export const deletePost = onCall(async (req) => {
   if (igUserId !== docData.igUserId) {
     throw new HttpsError("permission-denied", "Not allowed to access this ID");
   }
+  const attendanceDoc = await firestore.collection("attendances").doc(doc.id).get();
+  const attendanceData = attendanceDoc.data();
+  if (attendanceData === undefined) throw new HttpsError("internal", "Undefined attendance data");
+  const allAttendees = [
+    ...attendanceData.accepted,
+    ...attendanceData.tentative,
+    ...attendanceData.declined,
+    ...attendanceData.notResponded,
+  ];
   const batch = firestore.batch();
   batch.delete(
     doc.ref,
@@ -431,7 +436,7 @@ export const deletePost = onCall(async (req) => {
     {exists: true},
   );
   await batch.commit();
-  await sendCreateUpdateDeleteMessage("delete", authObj, igUserId, doc.id, igName, String(req.data.updateMessage), "", "", 0, 0, docData.title, docData.location, docData.startDate, docData.endDate);
+  await sendCreateUpdateDeleteMessage("delete", allAttendees, authObj, igUserId, doc.id, igName, String(req.data.updateMessage), "", "", 0, 0, docData.title, docData.location, docData.startDate, docData.endDate);
   return true;
 });
 

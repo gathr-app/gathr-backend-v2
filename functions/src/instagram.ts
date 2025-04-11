@@ -53,10 +53,6 @@ const setIgProfileMappingsFromTokenAndJoinSelf = async (tok: string, universityD
         },
       );
       batch.update(
-        firestore.collection("users").doc(authObj.token.uid),
-        {joinedCount: FieldValue.increment(1)},
-      );
-      batch.update(
         firestore.collection("igProfileMappings").doc(respJson.user_id),
         {memberCount: FieldValue.increment(1)},
       );

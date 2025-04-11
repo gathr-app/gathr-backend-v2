@@ -8,7 +8,6 @@ import {allTagsSet, allMajorsSet} from "./constants";
 export const createUser = onCall((req) => {
   const authObj = assertLoggedIn(req.auth);
   firestore.collection("users").doc(authObj.uid).create({
-    totalRsvps: 0,
     gradYear: String(new Date().getFullYear()),
     major: "Accounting",
     tags: [],
@@ -74,10 +73,6 @@ export const joinOrg = onCall(async (req) => {
     },
   );
   batch.update(
-    firestore.collection("users").doc(authObj.token.uid),
-    {joinedCount: FieldValue.increment(1)},
-  );
-  batch.update(
     igDocRef,
     {memberCount: FieldValue.increment(1)},
   );
@@ -120,10 +115,6 @@ export const leaveOrg = onCall(async (req) => {
   batch.delete(
     memberSnapshot.docs[0].ref,
     {exists: true}
-  );
-  batch.update(
-    firestore.collection("users").doc(authObj.token.uid),
-    {joinedCount: FieldValue.increment(-1)},
   );
   batch.update(
     igDocRef,
