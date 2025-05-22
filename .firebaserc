@@ -1,6 +1,7 @@
 {
   "projects": {
-    "default": "gathr-v2-3afca"
+    "default": "gathr-v2-3afca",
+    "dev": "gathr-v2-test"
   },
   "targets": {},
   "etags": {},

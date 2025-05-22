@@ -52,7 +52,7 @@ const sendAttendanceFormMail = async (authObj: AuthData, formId: string, title: 
   });
 
   const gathrFormUrl = `https://getgathr.app/app/home?formId=${formId}`;
-  const googleFormUrl = `https://docs.google.com/forms/d/${formId}/viewform`;
+  const googleFormUrl = `https://accounts.google.com/AccountChooser?continue=https://docs.google.com/forms/d/${formId}/edit&Email=${authObj.token.email}`;
   const qr = qrcode(6, "M"); // code type 6 with medium
   qr.addData(gathrFormUrl);
   qr.make();
@@ -66,20 +66,24 @@ const sendAttendanceFormMail = async (authObj: AuthData, formId: string, title: 
 <div style="font-family: Arial, sans-serif; max-width: 600px; margin: auto;">
 <img src="${pngData}" alt="QR Code" style="max-width: 100%; height: auto; margin-right: auto; margin-left: auto; display: block;" />
 <h2 style="margin-top: 20px;">${title} - Event Successfully Created</h2>
-<p>The QR code above can be used to test the auto-filling attendance form. It has also been sent as an attachment for your convenience.</p>
+<p>The QR code above can be used to test the auto-filling attendance form. It has also been sent as an attachment for your convenience—use it to take attendance for your event!</p>
 <p>
-  You can access the attendance form at:<br>
+  The attendance QR code resolves to this link, in case you'd like to generate your own QR with custom styles:<br>
   <a href="${gathrFormUrl}" target="_blank" style="color: #007bff; text-decoration: none;">${gathrFormUrl}</a>
 </p>
-<p>This link resolves to the same QR code, so you may also generate your own QR code using it.</p>
 <p>
-  If you need to view attendance responses directly, you can access the underlying Google Form at:<br>
+  If you need more details from attendees, you can edit the underlying Google Form at:<br>
   <a href="${googleFormUrl}" target="_blank" style="color: #007bff; text-decoration: none;">${googleFormUrl}</a>
 </p>
-<p><strong>Important:</strong> Do not provide the raw Google Form link to attendees, as it will not autofill their name and email. Please use the Gathr attendance form link above to ensure autofill functionality.</p>
+<p style="margin-bottom: 2px;"><strong>Important:</strong> Do not provide the raw Google Form link to attendees, as it will not autofill their name and email. In order to ensure autofill functionality:</p>
+<ul style="padding-left: 20px; margin-top: 0; margin-bottom: 16px;">
+  <li>Use the Gathr attendance form link above or the attached QR code.</li>
+  <li>We have added the <strong>Name</strong> and <strong>Email</strong> fields for you. Ensure that, if accidentally deleted, that you add these fields back.</li>
+  <li>You can add any other questions to this form, and we will automatically track them for you!</li>
+</ul>
 <p>
-  You can track attendance and RSVPs under the <strong>Create</strong> tab in the Gathr app. <br>
-  For a complete overview of attendance across all your events, visit the <strong>Settings</strong> tab.
+  You can view this event under the <strong>Create</strong> tab in the Gathr app. <br>
+  For a complete overview of attendance across all your events, visit the <strong>Stats</strong> tab.
 </p>
 </div>
     `,

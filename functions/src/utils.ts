@@ -63,15 +63,6 @@ export const provisionNewAttendanceForm = async (eventTitle: string, email: stri
               location: {index: 1},
             },
           },
-          {
-            createItem: {
-              item: {
-                title: "Do not delete the Name and Email fields above or Gathr will not be able to track responses to this form. Also, be sure to use the QR code provided by Gathr (and not directly link to this Google Form) in order to conveniently prefill the name and email of your respondents!",
-                textItem: {},
-              },
-              location: {index: 2},
-            },
-          },
         ],
       },
     });
@@ -144,6 +135,20 @@ export const saveFormDataHelper = async (formId: string | null | undefined, form
       }
       return str;
     };
+    const formResp = await forms.forms.get({formId: assertString(formId)});
+    const questionIdMappings: Record<string, string> = {};
+    formResp.data.items?.forEach((item) => {
+      if (item.questionItem?.question?.questionId) {
+        questionIdMappings[item.questionItem.question.questionId] = item.title ?? item.questionItem.question.questionId;
+      } else if (item.questionGroupItem?.questions) {
+        item.questionGroupItem.questions.forEach((grpQuestion) => {
+          if (grpQuestion.questionId) {
+            questionIdMappings[grpQuestion.questionId] = item.title ? `${item.title}-${grpQuestion.questionId}` : grpQuestion.questionId;
+          }
+        });
+      }
+    });
+    console.log(questionIdMappings);
     const batch = firestore.batch();
     const emails = new Set<string>();
     for (const response of formData) {
@@ -161,31 +166,36 @@ export const saveFormDataHelper = async (formId: string | null | undefined, form
         throw new Error("No answers found");
       }
       let ignoreThisResp = false;
-      for (const [key, val] of Object.entries(answers)) {
-        if (val.questionId === "00000000") {
-          formDocData.name = assertString(val.textAnswers?.answers?.[0]?.value);
-        } else if (val.questionId === "00000001") {
-          const email = assertString(val.textAnswers?.answers?.[0]?.value);
+      for (const ans of Object.values(answers)) {
+        console.log(ans.questionId);
+        const questionName = (questionIdMappings[ans.questionId ?? ""] ?? "unknown").trim().toLowerCase(); // should never be unknown, but fail-safe
+        if (questionName === "name") {
+          formDocData.name = assertString(ans.textAnswers?.answers?.[0]?.value);
+        } else if (questionName === "email") {
+          const email = assertString(ans.textAnswers?.answers?.[0]?.value);
           if (emails.has(email)) {
             ignoreThisResp = true;
             break;
           }
           emails.add(email);
-          formDocData.email = assertString(val.textAnswers?.answers?.[0]?.value);
+          formDocData.email = assertString(ans.textAnswers?.answers?.[0]?.value);
         } else {
-          const subAnswers = val.textAnswers?.answers;
+          const subAnswers = ans.textAnswers?.answers;
           if (subAnswers) {
             if (subAnswers.length === 1) {
-              formDocData.additionalData[key] = assertString(subAnswers[0].value);
+              formDocData.additionalData[questionName] = assertString(subAnswers[0].value);
             } else {
-              formDocData.additionalData[key] = subAnswers.map((ans) => assertString(ans.value));
+              formDocData.additionalData[questionName] = subAnswers.map((subAns) => assertString(subAns.value));
             }
           }
         }
       }
       if (ignoreThisResp) continue;
-      if (formDocData.name === null || formDocData.email === null) {
-        throw new Error("Either name or email is null");
+      if (formDocData.name === null) {
+        formDocData.name = "Unknown Name";
+      }
+      if (formDocData.email === null) {
+        formDocData.email = "Unknown Email";
       }
       batch.set(
         firestore.collection("formResponses").doc(assertString(response.responseId)),
@@ -351,9 +361,11 @@ export const sendPushNotifToMemberList = async (memberList: string[], message: B
       memberList.slice(i * chunkSize, i * chunkSize + chunkSize)
     );
     const promises = memberListChunks.map(async (memberListChunk) => {
-      const uids = await Promise.all(
-        memberListChunk.map((email) => auth.getUserByEmail(email).then((user) => user.uid))
+      const uids_ = await Promise.all(
+        memberListChunk.map((email) => auth.getUserByEmail(email).then((user) => user.uid).catch(() => null))
       );
+      const uids = uids_.filter((uid) => uid !== null);
+      if (uids.length === 0) return;
       const snapshot = await firestore.collection("fcmTokens").where("user", "in", uids).get();
       const tokens = snapshot.docs.map((doc) => doc.data().tok as string);
       console.log(tokens);
