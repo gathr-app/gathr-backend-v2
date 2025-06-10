@@ -3,9 +3,9 @@ import * as admin from "firebase-admin";
 import * as crypto from "crypto";
 import {BaseMessage} from "firebase-admin/lib/messaging/messaging-api";
 import {drive_v3, forms_v1, google} from "googleapis";
-import {TIMEZONE_MAPPINGS} from "./constants";
+import {PROJECT_ID, TIMEZONE_MAPPINGS} from "./constants";
 
-export const ATTENDANCE_FOLDER_ID = "1AFAVeTY_oK680_GCVuUhd12l7bz6iU1N";
+export const ATTENDANCE_FOLDER_ID = PROJECT_ID === "gathr-v2-test" ? "1XQIrx9gYn4z-2SjgjaCIriGk-gFhqd3w" : "1AFAVeTY_oK680_GCVuUhd12l7bz6iU1N";
 
 const googleAuth = new google.auth.GoogleAuth({
   scopes: [

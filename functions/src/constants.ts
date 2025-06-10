@@ -1,8 +1,10 @@
 import {defineSecret} from "firebase-functions/params";
+import {getApp} from "firebase-admin/app";
 
 export const INSTAGRAM_APP_SECRET = defineSecret("INSTAGRAM_APP_SECRET");
 export const INSTAGRAM_WEBHOOK_VERIFY_TOKEN = defineSecret("INSTAGRAM_WEBHOOK_VERIFY_TOKEN");
 export const EMAIL_APP_PASSWORD = defineSecret("EMAIL_APP_PASSWORD");
+export const PROJECT_ID = getApp().options.projectId as string;
 
 export const instagram = {
   INSTAGRAM_CLIENT_ID: "1289896682181359",

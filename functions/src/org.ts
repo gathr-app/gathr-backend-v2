@@ -1,9 +1,8 @@
-import {CallableRequest, HttpsError, onCall, onRequest} from "firebase-functions/https";
+import {CallableRequest, HttpsError, onCall} from "firebase-functions/https";
 import {assertAllKeys, assertLoggedIn, validateArg, firestore, storage, getIgUserFromAuth, getUniversityDomain, auth, provisionNewAttendanceForm, getFormFiles, retrieveFormResponsesHelper, saveFormDataHelper, deleteDriveFile, secondsSince1970, sendPushNotifToMemberList, getUserTimeZone} from "./utils";
-import {allCategoriesSet, allMajorsSet, allTagsSet, EMAIL_APP_PASSWORD} from "./constants";
+import {allCategoriesSet, allMajorsSet, allTagsSet, EMAIL_APP_PASSWORD, PROJECT_ID} from "./constants";
 import {FieldValue} from "firebase-admin/firestore";
 import {getDownloadURL} from "firebase-admin/storage";
-import {google} from "googleapis";
 import {onSchedule} from "firebase-functions/scheduler";
 import {UserRecord} from "firebase-admin/auth";
 import {AuthData} from "firebase-functions/tasks";
@@ -11,36 +10,6 @@ import * as nodemailer from "nodemailer";
 
 import qrcode = require("qrcode-generator");
 import Mail = require("nodemailer/lib/mailer");
-
-export const makeFolder = onRequest({cors: true, serviceAccount: "gathr-events@gathr-v2-3afca.iam.gserviceaccount.com"}, async (_, res) => {
-  const googleAuth = new google.auth.GoogleAuth({
-    scopes: ["https://www.googleapis.com/auth/drive"],
-  });
-
-  const drive = google.drive({version: "v3", auth: googleAuth});
-
-  const resp = await drive.files.list({
-    fields: "files(id, name, mimeType)",
-  });
-
-  const allFiles = resp.data.files || [];
-
-  if (allFiles.length === 0) {
-    console.log("No files or folders found.");
-  }
-
-  // Separate files and folders
-  const files = allFiles.filter((file) => file.mimeType !== "application/vnd.google-apps.folder");
-
-  // Delete all files first
-  let c = 0;
-  for (const file of files) {
-    await drive.files.delete({fileId: file.id ?? ""});
-    console.log(`Deleted file: ${file.name}`);
-    c += 1;
-  }
-  res.status(200).send(`Deleted ${c} files`);
-});
 
 const sendAttendanceFormMail = async (authObj: AuthData, formId: string, title: string) => {
   const transporter = nodemailer.createTransport({
@@ -333,7 +302,7 @@ const createUpdatePostCommon = async (req: CallableRequest): Promise<{
   };
 };
 
-export const createPost = onCall({serviceAccount: "gathr-events@gathr-v2-3afca.iam.gserviceaccount.com", secrets: [EMAIL_APP_PASSWORD]}, async (req) => {
+export const createPost = onCall({serviceAccount: `gathr-events@${PROJECT_ID}.iam.gserviceaccount.com`, secrets: [EMAIL_APP_PASSWORD]}, async (req) => {
   const authObj = assertLoggedIn(req.auth);
   const postPartialData_ = await createUpdatePostCommon(req);
   const {igName, ...postPartialData} = postPartialData_;
@@ -527,7 +496,7 @@ export const updateOrg = onCall(async (req) => {
 //   }
 // });
 
-export const saveFormResponsesManual = onCall({serviceAccount: "gathr-events@gathr-v2-3afca.iam.gserviceaccount.com"}, async (req) => {
+export const saveFormResponsesManual = onCall({serviceAccount: `gathr-events@${PROJECT_ID}.iam.gserviceaccount.com`}, async (req) => {
   assertLoggedIn(req.auth);
   assertAllKeys(req.data, ["formId"]);
   const formId = String(req.data.formId);
