@@ -46,7 +46,7 @@ export const joinOrg = onCall(async (req) => {
   }
   assertAllKeys(req.data, ["on"]);
   const on = String(req.data.on);
-  const igDocRef = firestore.collection("igProfileMappings").doc(on);
+  const igDocRef = firestore.collection("profileMappings").doc(on);
   const igDoc = await igDocRef.get();
   if (!igDoc.exists) {
     throw new HttpsError("invalid-argument", "Org ID does not exist");
@@ -91,7 +91,7 @@ export const leaveOrg = onCall(async (req) => {
   }
   assertAllKeys(req.data, ["on"]);
   const on = String(req.data.on);
-  const igDocRef = firestore.collection("igProfileMappings").doc(on);
+  const igDocRef = firestore.collection("profileMappings").doc(on);
   const igDoc = await igDocRef.get();
   if (!igDoc.exists) {
     throw new HttpsError("invalid-argument", "Org ID does not exist");
@@ -221,7 +221,7 @@ export const deleteUser = onCall(async (req) => {
     promises.push(firestore.collection("memberLists").doc(on).update({
       memberList: FieldValue.arrayRemove(email),
     }));
-    promises.push(firestore.collection("igProfileMappings").doc(on).update({
+    promises.push(firestore.collection("profileMappings").doc(on).update({
       memberCount: FieldValue.increment(-1),
     }));
   });

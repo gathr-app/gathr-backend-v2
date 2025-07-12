@@ -11,7 +11,7 @@ import {Auth, ListUsersResult} from "firebase-admin/auth";
 import {onSchedule} from "firebase-functions/scheduler";
 import {UserRecord} from "firebase-functions/v1/auth";
 import {onCall, HttpsError, onRequest} from "firebase-functions/https";
-import {instagram, INSTAGRAM_APP_SECRET, INSTAGRAM_WEBHOOK_VERIFY_TOKEN} from "./constants";
+import {appConstants, INSTAGRAM_APP_SECRET, INSTAGRAM_WEBHOOK_VERIFY_TOKEN} from "./constants";
 import {AuthData} from "firebase-functions/tasks";
 import {FieldValue} from "firebase-admin/firestore";
 
@@ -23,79 +23,104 @@ il: number - Number of seconds after the Unix epoch before the last post was mad
 in: boolean - Whether push notifications for new IG post NOT allowed (can be undefined)
 */
 
-const setIgProfileMappingsFromTokenAndJoinSelf = async (tok: string, universityDomain: string, authObj: AuthData) => {
+const setProfileMappingsFromTokenAndJoinSelf = async (tok: string, universityDomain: string, authObj: AuthData, currentClaims: Record<string, any>) => {
   if (authObj.token.email === undefined) throw new Error("Undefined email");
   const profileUrl = `https://graph.instagram.com/v22.0/me?fields=user_id,username,name,profile_picture_url,biography&access_token=${tok}`;
   const resp = await fetch(profileUrl, {method: "GET"});
   const respJson = await resp.json();
-  if (respJson.user_id) {
-    const imageResp = await fetch(respJson.profile_picture_url ?? "https://api.dicebear.com/9.x/identicon/png?seed=George");
-    const imageBuffer = Buffer.from(await imageResp.arrayBuffer());
-    const storagePath = `profilePics/${respJson.user_id}`;
+  if (!respJson.user_id || !respJson.username) {
+    throw new HttpsError("internal", `Invalid Instagram profile response: ${JSON.stringify(respJson)}`);
+  }
+  const imageResp = await fetch(respJson.profile_picture_url ?? "https://api.dicebear.com/9.x/identicon/png?seed=George");
+  const imageBuffer = Buffer.from(await imageResp.arrayBuffer());
+  let orgDocRef;
+  let addOrgClaimPromise;
+  const currOrgId: string | undefined = currentClaims.o;
+  let existingOrgData: Record<string, any> = {};
+  if (currOrgId) {
+    orgDocRef = firestore.collection("profileMappings").doc(currOrgId);
+    addOrgClaimPromise = Promise.resolve();
+    existingOrgData = (await orgDocRef.get()).data() ?? {};
+  } else {
+    orgDocRef = firestore.collection("profileMappings").doc();
+    addOrgClaimPromise = auth.setCustomUserClaims(authObj.uid, {
+      ...currentClaims,
+      o: orgDocRef.id,
+    });
+  }
+  const uploadProfilePic = async () => {
+    const storagePath = `profilePics/${orgDocRef.id}`;
     const bucket = storage.bucket();
     const file = bucket.file(storagePath);
-    const joinOwnOrg = async () => {
-      const memberMappingCollection = firestore.collection("memberMappings");
-      const memberSnapshot = await memberMappingCollection
-        .where("by", "==", authObj.token.email)
-        .where("on", "==", respJson.user_id)
-        .get();
-      if (!memberSnapshot.empty) {
-        return;
-      }
-      const batch = firestore.batch();
-      batch.create(
-        memberMappingCollection.doc(),
-        {
-          by: authObj.token.email,
-          on: respJson.user_id,
-          at: FieldValue.serverTimestamp(),
-        },
-      );
-      batch.update(
-        firestore.collection("igProfileMappings").doc(respJson.user_id),
-        {memberCount: FieldValue.increment(1)},
-      );
-      batch.update(
-        firestore.collection("memberLists").doc(respJson.user_id),
-        {memberList: FieldValue.arrayUnion(authObj.token.email)},
-      );
-      await batch.commit();
-    };
-    try {
-      await firestore.collection("igProfileMappings").doc(respJson.user_id).create({
-        memberCount: 0,
-        majors: [],
-        tags: [],
-      });
-      // eslint-disable-next-line no-empty
-    } catch {}
-    await Promise.all([
-      firestore.collection("igProfileMappings").doc(respJson.user_id).set({
-        username: respJson.username,
-        name: respJson.name ?? null,
-        bio: respJson.biography ?? null,
-        universityDomain: universityDomain,
-        mostRecentAdmin: authObj.token.email, // memberCount, majors, tags need to be defaulted client-side
-      }, {merge: true}),
-      firestore.collection("memberLists").doc(respJson.user_id).create({
-        memberList: [],
-      }).catch(() => Promise.resolve()),
-      firestore.collection("allOrgs").doc(getUniversityDomain(authObj)).set(
-        {[respJson.user_id]: {
-          username: respJson.username,
-          bio: respJson.biography ?? null,
-          name: respJson.name ?? null,
-        }},
-        {merge: true}
-      ),
-      firestore.collection("allOrgsUpdates").doc(getUniversityDomain(authObj)).set({
-        update: new Date().getTime(),
-      }),
-      file.save(imageBuffer),
-      joinOwnOrg(),
-    ]);
-  }
+    await file.save(imageBuffer);
+  };
+  const joinOwnOrg = async () => {
+    const memberMappingCollection = firestore.collection("memberMappings");
+    const memberSnapshot = await memberMappingCollection
+      .where("by", "==", authObj.token.email)
+      .where("on", "==", orgDocRef.id)
+      .get();
+    if (!memberSnapshot.empty) {
+      return;
+    }
+    const batch = firestore.batch();
+    batch.create(
+      memberMappingCollection.doc(),
+      {
+        by: authObj.token.email,
+        on: orgDocRef.id,
+        at: FieldValue.serverTimestamp(),
+      },
+    );
+    batch.update(
+      orgDocRef,
+      {memberCount: FieldValue.increment(1)},
+    );
+    batch.update(
+      firestore.collection("memberLists").doc(orgDocRef.id),
+      {memberList: FieldValue.arrayUnion(authObj.token.email)},
+    );
+    await batch.commit();
+  };
+  try {
+    await orgDocRef.create({
+      memberCount: 0,
+      majors: [],
+      tags: [],
+    });
+    // eslint-disable-next-line no-empty
+  } catch {}
+  const newUsername = existingOrgData.username ?? respJson.username;
+  const newName = existingOrgData.name ?? respJson.name ?? null;
+  const newBio = existingOrgData.bio ?? respJson.biography ?? null;
+  await Promise.all([
+    orgDocRef.set({
+      igUserId: respJson.user_id,
+      username: newUsername,
+      name: newName,
+      bio: newBio,
+      universityDomain: universityDomain,
+      mostRecentAdmin: authObj.token.email, // memberCount, majors, tags need to be defaulted client-side
+    }, {merge: true}),
+    firestore.collection("memberLists").doc(orgDocRef.id).create({
+      memberList: [],
+    }).catch(() => Promise.resolve()),
+    firestore.collection("allOrgs").doc(getUniversityDomain(authObj)).set(
+      {[orgDocRef.id]: {
+        username: newUsername,
+        bio: newBio,
+        name: newName,
+        igUserId: respJson.user_id,
+      }},
+      {merge: true}
+    ),
+    firestore.collection("allOrgsUpdates").doc(getUniversityDomain(authObj)).set({
+      update: new Date().getTime(),
+    }),
+    uploadProfilePic(),
+    joinOwnOrg(),
+    addOrgClaimPromise,
+  ]);
 };
 
 export const instagramExchangeToken = onCall({secrets: [INSTAGRAM_APP_SECRET]}, async (req) => {
@@ -111,21 +136,19 @@ export const instagramExchangeToken = onCall({secrets: [INSTAGRAM_APP_SECRET]}, 
   const tokenUrl = "https://api.instagram.com/oauth/access_token";
 
   const formData = new FormData();
-  formData.append("client_id", instagram.INSTAGRAM_CLIENT_ID);
+  formData.append("client_id", appConstants.INSTAGRAM_CLIENT_ID);
   formData.append("client_secret", process.env.INSTAGRAM_APP_SECRET);
   formData.append("grant_type", "authorization_code");
-  formData.append("redirect_uri", instagram.INSTAGRAM_REDIRECT_URI);
+  formData.append("redirect_uri", appConstants.INSTAGRAM_REDIRECT_URI);
   formData.append("code", String(req.data.code));
   const response = await fetch(tokenUrl, {
     method: "POST",
     body: formData,
   });
   const authData = await response.json();
-
   if (!authData.access_token) {
-    return authData;
+    throw new HttpsError("internal", `Access token missing in response: ${JSON.stringify(authData)}`);
   }
-
   const longLivedTokenUrl = "https://graph.instagram.com/access_token" +
     "?grant_type=ig_exchange_token" +
     `&client_secret=${process.env.INSTAGRAM_APP_SECRET}` +
@@ -137,26 +160,19 @@ export const instagramExchangeToken = onCall({secrets: [INSTAGRAM_APP_SECRET]}, 
   const longLivedData = await longLivedResponse.json();
   const tok = longLivedData?.access_token;
   const expiresIn = longLivedData?.expires_in;
-  let isFirstTime = true;
-  if (tok && expiresIn) {
-    const currentUser = await auth.getUser(authObj.uid);
-    const currentClaims = currentUser.customClaims ?? {};
-    if (Object.keys(currentClaims).length > 0) {
-      isFirstTime = false;
-    }
-    await Promise.all([
-      auth.setCustomUserClaims(authObj.uid, {
-        ...currentClaims,
-        ig: tok,
-        ie: secondsSince1970() + expiresIn,
-      }),
-      setIgProfileMappingsFromTokenAndJoinSelf(tok, getUniversityDomain(authObj), authObj),
-    ]);
+  if (!tok || !expiresIn) {
+    throw new HttpsError("internal", `Long lived token exchange failed: ${JSON.stringify(longLivedData)}`);
   }
-  return {
-    isFirstTime,
-    ...longLivedData,
+  const currentUser = await auth.getUser(authObj.uid);
+  const currentClaims = currentUser.customClaims ?? {};
+  const updatedClaims = {
+    ...currentClaims,
+    ig: tok,
+    ie: secondsSince1970() + expiresIn,
   };
+  await auth.setCustomUserClaims(authObj.uid, updatedClaims),
+  await setProfileMappingsFromTokenAndJoinSelf(tok, getUniversityDomain(authObj), authObj, updatedClaims);
+  return longLivedData;
 });
 
 const tokenRefreshHelper = async (auth: Auth, user: UserRecord) => {
@@ -201,7 +217,7 @@ const postRemindHelper = async (auth: Auth, user: UserRecord) => {
   if (postId && postTimestamp) {
     const postTime = Math.floor(new Date(postTimestamp).getTime() / 1000);
     if (typeof currentClaims.il === "number" && postTime > currentClaims.il) {
-      const snapshot = await firestore.collection("posts").where("igMediaId", "==", postId).get();
+      const snapshot = await firestore.collection("posts").where("mediaId", "==", postId).get();
       if (!snapshot.empty) return;
       const wittyTitles = [
         "A new event, perhaps?",
@@ -238,11 +254,14 @@ const applyToAllUsers = async (userFunc: (auth: Auth, user: UserRecord) => Promi
   let nextPageToken: string | undefined = undefined;
   while (keepListingUsers) {
     const userListResult: ListUsersResult = await auth.listUsers(batchSize, nextPageToken);
-    const promises: Promise<void>[] = [];
-    userListResult.users.forEach((user: UserRecord) => {
-      promises.push(userFunc(auth, user));
+    const promises: Promise<void>[] = userListResult.users.map(async (user: UserRecord) => {
+      try {
+        await userFunc(auth, user);
+      } catch (e) {
+        console.error(`Error applying function to user ${user.uid}:`, e);
+      }
     });
-    await Promise.allSettled(promises);
+    await Promise.all(promises);
     nextPageToken = userListResult.pageToken;
     if (nextPageToken === undefined) {
       keepListingUsers = false;
@@ -270,20 +289,3 @@ export const unlinkInstagram = onCall(async (req) => {
   delete newClaims.ie;
   await auth.setCustomUserClaims(authObj.uid, newClaims);
 });
-
-export const igWebhook = onRequest(
-  {cors: true, secrets: [INSTAGRAM_WEBHOOK_VERIFY_TOKEN]},
-  async (req, res) => {
-    if (req.method === "GET" && req.query["hub.mode"] === "subscribe") {
-      if (process.env.INSTAGRAM_WEBHOOK_VERIFY_TOKEN !== req.query["hub.verify_token"]) {
-        res.status(403).send();
-        return;
-      }
-      res.status(200).send(req.query["hub.challenge"]);
-      return;
-    }
-
-    res.status(200).send();
-  }
-);
-

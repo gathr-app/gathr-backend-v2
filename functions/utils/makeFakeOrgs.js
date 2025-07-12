@@ -190,7 +190,7 @@ const firestore = admin.firestore();
 const batch = firestore.batch();
 for (let i = 0; i < 20; i++) {
   batch.create(
-    firestore.collection("igProfileMappings").doc(String(i)),
+    firestore.collection("profileMappings").doc(String(i)),
     studentOrganizations[i]
   );
 }

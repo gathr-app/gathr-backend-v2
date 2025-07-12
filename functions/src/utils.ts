@@ -257,33 +257,50 @@ export const validateArg = (
   }
 };
 
-export const getIgUserFromAuth = async (authObj: AuthData): Promise<{
-  igUserId: string,
-  igUsername: string,
-  igName: string,
+export const getOrgDetailsFromAuth = async (authObj: AuthData): Promise<{
+  orgId: string,
 }> => {
   const user = await auth.getUser(authObj.uid);
-  const tok = user.customClaims?.ig;
-  if (!tok) {
-    throw new Error("No IG token found");
+  let orgId: string | undefined = user.customClaims?.o;
+  if (!orgId) {
+    throw new Error("Organization ID not found in user claims");
   }
-  const igUrl = `https://graph.instagram.com/v22.0/me?fields=user_id,username,name&access_token=${tok}`;
-  const response = await fetch(igUrl, {method: "GET"});
-  const respJson = await response.json();
-  if (respJson.user_id === undefined) {
-    throw new Error("Could not find user ID associated with token");
+  return { orgId };
+};
+
+export const getOrgDetailsFromAuthWithInsta = async (authObj: AuthData): Promise<{
+  orgId: string,
+  igUserId: string | null,
+  igUsername: string | null,
+  igName: string | null,
+}> => {
+  const user = await auth.getUser(authObj.uid);
+  const tok: string | undefined = user.customClaims?.ig;
+  let orgId: string | undefined = user.customClaims?.o;
+  let igUserId: string | null = null;
+  let igUsername: string | null = null;
+  let igName: string | null = null;
+  if (!orgId) {
+    throw new Error("Organization ID not found in user claims");
   }
-  if (respJson.username === undefined) {
-    throw new Error("Could not find username associated with token");
+  if (tok) {
+    const igUrl = `https://graph.instagram.com/v22.0/me?fields=user_id,username,name&access_token=${tok}`;
+    const response = await fetch(igUrl, {method: "GET"});
+    const respJson = await response.json();
+    if (respJson.user_id === undefined) {
+      throw new Error("Could not find user ID associated with token");
+    }
+    if (respJson.username === undefined) {
+      throw new Error("Could not find username associated with token");
+    }
+    if (respJson.name === undefined) {
+      throw new Error("Could not find name associated with token");
+    }
+    igUserId = respJson.user_id;
+    igUsername = respJson.username;
+    igName = respJson.name;
   }
-  if (respJson.name === undefined) {
-    throw new Error("Could not find name associated with token");
-  }
-  return {
-    igUserId: respJson.user_id,
-    igUsername: respJson.username,
-    igName: respJson.name,
-  };
+  return { orgId, igUserId, igUsername, igName };
 };
 
 export const getUniversityDomain = (authObj: AuthData): string => {
@@ -301,43 +318,6 @@ export const getUserTimeZone = (authObj: AuthData): string => {
     throw new Error("Could not find timezone");
   }
   return tz;
-};
-
-export const generateToken = (payload: object, secret: string): string => {
-  const stringPayload = JSON.stringify(payload);
-  const base64Payload = Buffer.from(stringPayload).toString("base64url");
-  const signature = crypto
-    .createHmac("sha256", secret)
-    .update(base64Payload)
-    .digest("base64url");
-  const tokenObj = {
-    payload: base64Payload,
-    signature: signature,
-  };
-  return Buffer.from(JSON.stringify(tokenObj)).toString("base64url");
-};
-
-export const decodeToken = (token: string, secret: string, expectedKeys: string[]): object => {
-  const tokenString = Buffer.from(token, "base64url").toString();
-  const {payload, signature} = JSON.parse(tokenString);
-  if (!payload || !signature) {
-    throw new Error(`Invalid decoded token: ${tokenString}`);
-  }
-  const expectedSignature = crypto
-    .createHmac("sha256", secret)
-    .update(payload)
-    .digest("base64url");
-  if (signature !== expectedSignature) {
-    throw new Error("Invalid token signature");
-  }
-  const stringPayload = Buffer.from(payload, "base64url").toString();
-  const objPayload = JSON.parse(stringPayload) as object;
-  for (const key of expectedKeys) {
-    if (!Object.prototype.hasOwnProperty.call(objPayload, key)) {
-      throw new Error(`Could not find property: ${key}`);
-    }
-  }
-  return objPayload;
 };
 
 export const sendPushNotifToUid = async (uid: string, message: BaseMessage): Promise<boolean> => {

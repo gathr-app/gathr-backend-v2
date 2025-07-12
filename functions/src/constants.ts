@@ -6,9 +6,10 @@ export const INSTAGRAM_WEBHOOK_VERIFY_TOKEN = defineSecret("INSTAGRAM_WEBHOOK_VE
 export const EMAIL_APP_PASSWORD = defineSecret("EMAIL_APP_PASSWORD");
 export const PROJECT_ID = getApp().options.projectId as string;
 
-export const instagram = {
+export const appConstants = {
   INSTAGRAM_CLIENT_ID: "1289896682181359",
   INSTAGRAM_REDIRECT_URI: "https://getgathr.app/oauth/create",
+  MAX_MEDIA_PER_POST: 20,
 };
 
 export const TIMEZONE_MAPPINGS: Record<string, string> = {

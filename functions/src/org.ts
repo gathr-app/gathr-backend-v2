@@ -1,6 +1,6 @@
 import {CallableRequest, HttpsError, onCall} from "firebase-functions/https";
-import {assertAllKeys, assertLoggedIn, validateArg, firestore, storage, getIgUserFromAuth, getUniversityDomain, auth, provisionNewAttendanceForm, getFormFiles, retrieveFormResponsesHelper, saveFormDataHelper, deleteDriveFile, secondsSince1970, sendPushNotifToMemberList, getUserTimeZone} from "./utils";
-import {allCategoriesSet, allMajorsSet, allTagsSet, EMAIL_APP_PASSWORD, PROJECT_ID} from "./constants";
+import {assertAllKeys, assertLoggedIn, validateArg, firestore, storage, getOrgDetailsFromAuth, getUniversityDomain, auth, provisionNewAttendanceForm, getFormFiles, retrieveFormResponsesHelper, saveFormDataHelper, deleteDriveFile, secondsSince1970, sendPushNotifToMemberList, getUserTimeZone} from "./utils";
+import {allCategoriesSet, allMajorsSet, allTagsSet, EMAIL_APP_PASSWORD, PROJECT_ID, appConstants} from "./constants";
 import {FieldValue} from "firebase-admin/firestore";
 import {getDownloadURL} from "firebase-admin/storage";
 import {onSchedule} from "firebase-functions/scheduler";
@@ -99,30 +99,6 @@ export const sendMail = onCall({secrets: [EMAIL_APP_PASSWORD]}, async (req) => {
   await transporter.sendMail(mailOptions);
 });
 
-const imageDownloadHelper = async (imageUrl: string, userId: string, igId: string, idx: number): Promise<string> => {
-  const response = await fetch(imageUrl);
-  if (!response.ok) {
-    throw new HttpsError("invalid-argument", "Failed to fetch image from imageUrl");
-  }
-  const imageBuffer = Buffer.from(await response.arrayBuffer());
-
-  const storagePath = `posts/${userId}/${igId}/${idx}`;
-  const bucket = storage.bucket();
-  const file = bucket.file(storagePath);
-  await file.save(imageBuffer);
-  const downloadUrl = await getDownloadURL(file);
-  return downloadUrl;
-};
-
-// const formatTimeLocal = (date: number, tz: string) => {
-//   return new Intl.DateTimeFormat("en-US", {
-//     timeZone: tz,
-//     hour: "2-digit",
-//     minute: "2-digit",
-//     hour12: true,
-//   }).format(date);
-// };
-
 const formatDateLocal = (date: number, tz: string) => {
   return new Intl.DateTimeFormat("en-US", {
     timeZone: tz,
@@ -133,13 +109,17 @@ const formatDateLocal = (date: number, tz: string) => {
   }).format(date);
 };
 
-const sendCreateUpdateDeleteMessage = async (mode: "create" | "update" | "delete", recipients: string[], authObj: AuthData, igUserId: string, docId: string, igName: string, updateMessage: string, title: string, location: string, startDate: number, endDate: number, oldTitle?: string, oldLocation?: string, oldStart?: number, oldEnd?: number): Promise<boolean> => {
+const sendCreateUpdateDeleteMessage = async (mode: "create" | "update" | "delete", recipients: string[], authObj: AuthData, docId: string, orgId: string, updateMessage: string, title: string, location: string, startDate: number, endDate: number, oldTitle?: string, oldLocation?: string, oldStart?: number, oldEnd?: number): Promise<boolean> => {
+  const doc = await firestore.collection("profileMappings").doc(orgId).get();
+  const orgName = doc.data()?.orgName as string | undefined;
+  if (orgName === undefined) {
+    throw new HttpsError("internal", "Organization name not found");
+  }
   try {
     const tz = getUserTimeZone(authObj);
     /* eslint-disable @typescript-eslint/no-non-null-assertion */
     const msgData: Record<string, string> = mode === "create" ? {
       mode: "respondCreate",
-      igUserId: igUserId,
       docId: docId,
       title: title,
       location: location,
@@ -147,7 +127,6 @@ const sendCreateUpdateDeleteMessage = async (mode: "create" | "update" | "delete
       endDate: String(endDate),
     } : mode === "update" ? {
       mode: "respondUpdate",
-      igUserId: igUserId,
       docId: docId,
       title: title,
       location: location,
@@ -159,7 +138,6 @@ const sendCreateUpdateDeleteMessage = async (mode: "create" | "update" | "delete
       oldEnd: String(oldEnd!),
     } : {
       mode: "respondDelete",
-      igUserId: igUserId,
       docId: docId,
       oldTitle: oldTitle!,
       oldLocation: oldLocation!,
@@ -170,7 +148,7 @@ const sendCreateUpdateDeleteMessage = async (mode: "create" | "update" | "delete
     let msgNotification;
     if (mode === "create") {
       msgNotification = {
-        title: `[New Event from ${igName}] ${title} is happening on ${formatDateLocal(startDate, tz)}`,
+        title: `[New Event from ${orgName}] ${title} is happening on ${formatDateLocal(startDate, tz)}`,
         body: "Click to RSVP!",
       };
     } else if (mode === "update") {
@@ -186,12 +164,12 @@ const sendCreateUpdateDeleteMessage = async (mode: "create" | "update" | "delete
               `${timeChange} and location changed to ${locationChange}. Please click to RSVP again.`;
       const changeMsgWithUpdateMsg = updateMessage === "" ? changeMsg : `${changeMsg}\nOrganizer message: ${updateMessage}`;
       msgNotification = {
-        title: `[Event Update by ${igName}] ${title}`,
+        title: `[Event Update by ${orgName}] ${title}`,
         body: changeMsgWithUpdateMsg,
       };
     } else {
       msgNotification = {
-        title: `[Event Canceled by ${igName}] ${title}`,
+        title: `[Event Canceled by ${orgName}] ${title}`,
         body: updateMessage !== "" ? `Organizer message: ${updateMessage}` : "The event has been removed from your calendar.",
       };
     }
@@ -221,43 +199,40 @@ const sendCreateUpdateDeleteMessage = async (mode: "create" | "update" | "delete
   }
 };
 
-const createUpdatePostCommon = async (req: CallableRequest): Promise<{
-  igMediaId: string,
-  igUserId: string,
+interface PostPartialData {
+  mediaId: string,
+  orgId: string,
   title: string,
   description: string | null,
-  imageUrls: string[],
+  mediaUrls?: string[],
   startDate: number,
   endDate: number,
   location: string,
   tags: string[],
   permalink: string,
   universityDomain: string,
-  igName: string,
-}> => {
+}
+const createUpdatePostCommon = async (req: CallableRequest): Promise<PostPartialData> => {
   const authObj = assertLoggedIn(req.auth);
   const universityDomain = getUniversityDomain(authObj);
-  assertAllKeys(req.data, ["igId", "title", "description", "imageUrls", "startDate", "endDate", "location", "tags", "permalink"]);
-
-  const igId = String(req.data.igId);
+  assertAllKeys(req.data, ["mediaId", "title", "description", "mediaSentCount", "startDate", "endDate", "location", "tags", "permalink"]);
+  const mediaId = String(req.data.mediaId);
   const title = String(req.data.title);
   const description = req.data.description === null ? null : String(req.data.description);
-  const imageUrls = req.data.imageUrls as string[];
+  const mediaFileNames = req.data.mediaFileNames as string[];
   const startDate = Number(req.data.startDate);
   const endDate = Number(req.data.endDate);
   const location = String(req.data.location);
   const tags = req.data.tags as string[];
   const permalink = String(req.data.permalink);
-
-  validateArg(igId, "igId", (arg) => /^\d+$/.test(arg as string));
+  validateArg(mediaId, "mediaId", (arg) => /^\d+$/.test(arg as string) || (arg as string).slice(0, 6) === "manual");
   validateArg(title, "title", (arg) => (arg as string).length <= 100 && (arg as string).length > 0);
   validateArg(description, "description", (arg) => arg === null || (arg as string).length <= 2500);
-  validateArg(imageUrls, "imageUrls", (arg) => {
+  validateArg(mediaFileNames, "mediaFileNames", (arg) => {
     if (!Array.isArray(arg)) return false;
+    if (arg.length > appConstants.MAX_MEDIA_PER_POST) return false; // max media per post
     for (const item of arg) {
-      if (typeof item !== "string" || item.length > 500) return false;
-      const url = new URL(item);
-      if (url.protocol !== "https:") return false;
+      if (typeof item !== "string") return false;
     }
     return true;
   });
@@ -272,40 +247,62 @@ const createUpdatePostCommon = async (req: CallableRequest): Promise<{
   });
   validateArg(location, "location", (arg) => (arg as string).length <= 200);
   validateArg(permalink, "permalink", (arg) => {
+    if (arg === "manual") return true;
     if (typeof arg !== "string" || arg.length > 100) return false;
     const url = new URL(arg);
     if (url.protocol !== "https:") return false;
     return true;
   });
-
-  const {igUserId, igName} = await getIgUserFromAuth(authObj);
-
-  const downloadUrlPromises: Promise<string>[] = [];
-  imageUrls.forEach((imageUrl, idx) => {
-    downloadUrlPromises.push(imageDownloadHelper(imageUrl, igUserId, igId, idx));
-  });
-  const downloadUrls = await Promise.all(downloadUrlPromises);
-
-  return {
-    igMediaId: igId,
-    igUserId: igUserId,
+  const {orgId} = await getOrgDetailsFromAuth(authObj);
+  
+  const postPartialData: PostPartialData = {
+    mediaId: mediaId,
+    orgId: orgId,
     title,
     description,
-    imageUrls: downloadUrls,
     startDate,
     endDate,
     location,
     tags,
     permalink,
     universityDomain,
-    igName,
   };
+  if (!req.data.filesUnchanged) {
+    const bucket = storage.bucket();
+    const newFileUrlsAfterMoving = mediaFileNames.map(async (mediaFileName) => {
+      const oldPath = `temppost/${orgId}/${mediaFileName}`;
+      const newPath = `posts/${orgId}/${mediaId}/${mediaFileName}`;
+      const oldFile = bucket.file(oldPath);
+      let [exists] = await oldFile.exists();
+      if (!exists) {
+        throw new HttpsError("invalid-argument", `Source file ${mediaFileName} does not exist`);
+      }
+      await oldFile.copy(newPath);
+      const newFile = bucket.file(newPath);
+      [exists] = await newFile.exists();
+      if (!exists) {
+        throw new HttpsError("internal", `Destination file ${mediaFileName} does not exist`);
+      }
+      return getDownloadURL(newFile);
+    });
+    const fileCleanUpPromises = bucket.getFiles({
+      prefix: `posts/${orgId}/${mediaId}/`,
+    }).then(([files]) => {
+      const unwantedFiles = files.filter((file) => !mediaFileNames.includes(file.name.split("/").pop() ?? ""));
+      return Promise.all(unwantedFiles.map((file) => file.delete()));
+    });
+    const [mediaUrls] = await Promise.all([
+      Promise.all(newFileUrlsAfterMoving),
+      fileCleanUpPromises,
+    ]);
+    postPartialData.mediaUrls = mediaUrls;
+  }
+  return postPartialData;
 };
 
 export const createPost = onCall({serviceAccount: `gathr-events@${PROJECT_ID}.iam.gserviceaccount.com`, secrets: [EMAIL_APP_PASSWORD]}, async (req) => {
   const authObj = assertLoggedIn(req.auth);
-  const postPartialData_ = await createUpdatePostCommon(req);
-  const {igName, ...postPartialData} = postPartialData_;
+  const postPartialData = await createUpdatePostCommon(req);
   const formId = await provisionNewAttendanceForm(postPartialData.title, req.auth?.token.email ?? "");
   if (!formId) {
     throw new HttpsError("internal", "Failed to create Attendance Form. Please delete this post and try again. If this issue persists, please contact us.");
@@ -314,9 +311,9 @@ export const createPost = onCall({serviceAccount: `gathr-events@${PROJECT_ID}.ia
     ...postPartialData,
     createdAt: FieldValue.serverTimestamp(),
     rsvpCount: 0,
-    iCalSequence: 0,
+    updateCount: 0,
   });
-  const doc = await firestore.collection("memberLists").doc(postPartialData.igUserId).get();
+  const doc = await firestore.collection("memberLists").doc(postPartialData.orgId).get();
   const memberData = doc.data();
   if (memberData === undefined) throw new HttpsError("internal", "Undefined member data");
   const memberList = memberData.memberList;
@@ -332,27 +329,26 @@ export const createPost = onCall({serviceAccount: `gathr-events@${PROJECT_ID}.ia
     }),
     sendAttendanceFormMail(authObj, formId, postPartialData.title),
   ]);
-  await sendCreateUpdateDeleteMessage("create", memberList, authObj, postPartialData.igUserId, postDoc.id, igName, "", postPartialData.title, postPartialData.location, postPartialData.startDate, postPartialData.endDate);
+  await sendCreateUpdateDeleteMessage("create", memberList, authObj, postDoc.id, postPartialData.orgId, "", postPartialData.title, postPartialData.location, postPartialData.startDate, postPartialData.endDate);
   return postDoc.id;
 });
 
 export const updatePost = onCall(async (req) => {
   const authObj = assertLoggedIn(req.auth);
   validateArg(req.data.updateMessage, "updateMessage", (arg) => String(arg).length <= 500);
-  const postPartialData_ = await createUpdatePostCommon(req);
-  const {igName, ...postPartialData} = postPartialData_;
-  const snapshot = await firestore.collection("posts").where("igMediaId", "==", postPartialData.igMediaId).get();
+  const postPartialData = await createUpdatePostCommon(req);
+  const snapshot = await firestore.collection("posts").where("mediaId", "==", postPartialData.mediaId).get();
   if (snapshot.docs.length !== 1) {
     throw new HttpsError("invalid-argument", `Inconsistent length ${snapshot.docs.length} found`);
   }
   const doc = snapshot.docs[0];
   const docData = doc.data();
-  if (postPartialData.igUserId !== docData.igUserId) {
+  if (postPartialData.orgId !== docData.orgId) {
     throw new HttpsError("permission-denied", "Not allowed to access this ID");
   }
   await doc.ref.update({
     ...postPartialData,
-    iCalSequence: FieldValue.increment(1),
+    updateCount: FieldValue.increment(1),
   });
   const attendanceDocRef = firestore.collection("attendances").doc(doc.id);
   const attendanceDoc = await attendanceDocRef.get();
@@ -370,24 +366,24 @@ export const updatePost = onCall(async (req) => {
     tentative: [],
     notResponded: allAttendees,
   });
-  await sendCreateUpdateDeleteMessage("update", allAttendees, authObj, postPartialData.igUserId, doc.id, igName, String(req.data.updateMessage), postPartialData.title, postPartialData.location, postPartialData.startDate, postPartialData.endDate, docData.title, docData.location, docData.startDate, docData.endDate);
+  await sendCreateUpdateDeleteMessage("update", allAttendees, authObj, doc.id, postPartialData.orgId, String(req.data.updateMessage), postPartialData.title, postPartialData.location, postPartialData.startDate, postPartialData.endDate, docData.title, docData.location, docData.startDate, docData.endDate);
   return doc.id;
 });
 
 export const deletePost = onCall(async (req) => {
   const authObj = assertLoggedIn(req.auth);
-  assertAllKeys(req.data, ["igId"]);
-  const igId = String(req.data.igId);
-  validateArg(igId, "igId", (arg) => /^\d+$/.test(arg as string));
+  assertAllKeys(req.data, ["mediaId"]);
+  const mediaId = String(req.data.mediaId);
+  validateArg(mediaId, "mediaId", (arg) => /^\d+$/.test(arg as string));
   validateArg(req.data.updateMessage, "updateMessage", (arg) => String(arg).length <= 500);
-  const {igUserId, igName} = await getIgUserFromAuth(authObj);
-  const snapshot = await firestore.collection("posts").where("igMediaId", "==", igId).get();
+  const {orgId} = await getOrgDetailsFromAuth(authObj);
+  const snapshot = await firestore.collection("posts").where("mediaId", "==", mediaId).get();
   if (snapshot.docs.length !== 1) {
     throw new HttpsError("invalid-argument", `Inconsistent length ${snapshot.docs.length} found`);
   }
   const doc = snapshot.docs[0];
   const docData = doc.data();
-  if (igUserId !== docData.igUserId) {
+  if (orgId !== docData.orgId) {
     throw new HttpsError("permission-denied", "Not allowed to access this ID");
   }
   const attendanceDoc = await firestore.collection("attendances").doc(doc.id).get();
@@ -408,8 +404,14 @@ export const deletePost = onCall(async (req) => {
     firestore.collection("attendances").doc(doc.id),
     {exists: true},
   );
+  // we do the following 3 steps sequentially as a failure in parallel can cause problems
+  await storage.bucket().getFiles({
+    prefix: `posts/${orgId}/${mediaId}/`,
+  }).then(([files]) => {
+    return Promise.all(files.map((file) => file.delete()));
+  });
   await batch.commit();
-  await sendCreateUpdateDeleteMessage("delete", allAttendees, authObj, igUserId, doc.id, igName, String(req.data.updateMessage), "", "", 0, 0, docData.title, docData.location, docData.startDate, docData.endDate);
+  await sendCreateUpdateDeleteMessage("delete", allAttendees, authObj, doc.id, orgId, String(req.data.updateMessage), "", "", 0, 0, docData.title, docData.location, docData.startDate, docData.endDate);
   return true;
 });
 
@@ -417,9 +419,9 @@ export const updatePoints = onCall(async (req) => {
   const authObj = assertLoggedIn(req.auth);
   const points = parseInt(req.data.points);
   validateArg(points, "points", (arg) => !isNaN(arg as number));
-  const {igUserId} = await getIgUserFromAuth(authObj);
+  const {orgId} = await getOrgDetailsFromAuth(authObj);
   const doc = await firestore.collection("posts").doc(req.data.docId).get();
-  if (doc.data()?.igUserId !== igUserId) {
+  if (doc.data()?.orgId !== orgId) {
     throw new HttpsError("permission-denied", "Not allowed to access this post");
   }
   await firestore.collection("attendances").doc(req.data.docId).update({points});
@@ -450,7 +452,7 @@ export const updateOrg = onCall(async (req) => {
     return true;
   });
   validateArg(createPostNotifs, "createPostNotifs", (arg) => typeof arg === "boolean" || arg === undefined);
-  const {igUserId} = await getIgUserFromAuth(authObj);
+  const {orgId} = await getOrgDetailsFromAuth(authObj);
   const newData: { [key: string]: unknown } = {};
   if (majors !== undefined) {
     newData.majors = majors;
@@ -468,7 +470,7 @@ export const updateOrg = onCall(async (req) => {
     await auth.setCustomUserClaims(authObj.uid, newClaims);
   }
   if (Object.keys(newData).length === 0) return;
-  await firestore.collection("igProfileMappings").doc(igUserId).update(newData);
+  await firestore.collection("profileMappings").doc(orgId).update(newData);
 });
 
 // ***** REMOVED *****
