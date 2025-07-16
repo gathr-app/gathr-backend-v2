@@ -1,222 +1,7 @@
 import {AuthData} from "firebase-functions/tasks";
 import * as admin from "firebase-admin";
-import * as crypto from "crypto";
 import {BaseMessage} from "firebase-admin/lib/messaging/messaging-api";
-import {drive_v3, forms_v1, google} from "googleapis";
-import {PROJECT_ID, TIMEZONE_MAPPINGS} from "./constants";
-
-export const ATTENDANCE_FOLDER_ID = PROJECT_ID === "gathr-v2-test" ? "1XQIrx9gYn4z-2SjgjaCIriGk-gFhqd3w" : "1AFAVeTY_oK680_GCVuUhd12l7bz6iU1N";
-
-const googleAuth = new google.auth.GoogleAuth({
-  scopes: [
-    "https://www.googleapis.com/auth/forms.body",
-    "https://www.googleapis.com/auth/drive",
-    "https://www.googleapis.com/auth/cloud-platform",
-    "https://www.googleapis.com/auth/forms.responses.readonly",
-  ],
-});
-
-const forms = google.forms({version: "v1", auth: googleAuth});
-const drive = google.drive({version: "v3", auth: googleAuth});
-
-export const provisionNewAttendanceForm = async (eventTitle: string, email: string): Promise<string | null> => {
-  try {
-    const docTitle = `${eventTitle} - Attendance Form`;
-    const formResponse = await forms.forms.create({
-      requestBody: {info: {title: docTitle, documentTitle: docTitle}},
-    });
-
-    const formId = formResponse.data.formId;
-    if (!formId) throw new Error("Failed to create Google Form.");
-
-    await forms.forms.batchUpdate({
-      formId,
-      requestBody: {
-        requests: [
-          {
-            createItem: {
-              item: {
-                title: "Name",
-                questionItem: {
-                  question: {
-                    required: true,
-                    textQuestion: {},
-                    questionId: "00000000",
-                  },
-                },
-              },
-              location: {index: 0},
-            },
-          },
-          {
-            createItem: {
-              item: {
-                title: "Email",
-                questionItem: {
-                  question: {
-                    required: true,
-                    textQuestion: {},
-                    questionId: "00000001",
-                  },
-                },
-              },
-              location: {index: 1},
-            },
-          },
-        ],
-      },
-    });
-
-    await drive.permissions.create({
-      fileId: formId,
-      requestBody: {role: "writer", type: "user", emailAddress: email},
-    });
-    await drive.files.update({
-      fileId: formId,
-      addParents: ATTENDANCE_FOLDER_ID,
-      removeParents: "root",
-      fields: "id, parents",
-    });
-
-    return formId;
-  } catch (err) {
-    console.error(err);
-    return null;
-  }
-};
-
-export const getFormFiles = async () => {
-  let res = await drive.files.list({
-    q: "mimeType='application/vnd.google-apps.form'",
-    fields: "files(id, name), nextPageToken",
-  });
-  let nextPageToken: string | null | undefined = res.data.nextPageToken;
-  const files: drive_v3.Schema$File[] = res.data.files ?? [];
-  while (nextPageToken) {
-    res = await drive.files.list({
-      q: "mimeType='application/vnd.google-apps.form'",
-      fields: "files(id, name), nextPageToken",
-      pageToken: nextPageToken,
-    });
-    if (res.data.files) {
-      files.push(...res.data.files);
-    }
-    nextPageToken = res.data.nextPageToken;
-  }
-  return files;
-};
-
-export const retrieveFormResponsesHelper = async (formId: string | null | undefined): Promise<forms_v1.Schema$FormResponse[] | null> => {
-  try {
-    if (!formId) throw new Error("Form ID not defined");
-    let response = await forms.forms.responses.list({formId});
-    let nextPageToken = response.data.nextPageToken;
-    const data = response.data.responses ?? [];
-    while (nextPageToken) {
-      response = await forms.forms.responses.list({formId, pageToken: nextPageToken});
-      if (response.data.responses) {
-        data.push(...response.data.responses);
-      }
-      nextPageToken = response.data.nextPageToken;
-    }
-    return data;
-  } catch (error) {
-    console.error(error);
-    return null;
-  }
-};
-
-export const saveFormDataHelper = async (formId: string | null | undefined, formData: forms_v1.Schema$FormResponse[] | null): Promise<boolean> => {
-  try {
-    if (!formData) throw new Error("Form data is null");
-    const assertString = (str: string | undefined | null) => {
-      if (!str) {
-        throw new Error(`Expected string, received: ${str}`);
-      }
-      return str;
-    };
-    const formResp = await forms.forms.get({formId: assertString(formId)});
-    const questionIdMappings: Record<string, string> = {};
-    formResp.data.items?.forEach((item) => {
-      if (item.questionItem?.question?.questionId) {
-        questionIdMappings[item.questionItem.question.questionId] = item.title ?? item.questionItem.question.questionId;
-      } else if (item.questionGroupItem?.questions) {
-        item.questionGroupItem.questions.forEach((grpQuestion) => {
-          if (grpQuestion.questionId) {
-            questionIdMappings[grpQuestion.questionId] = item.title ? `${item.title}-${grpQuestion.questionId}` : grpQuestion.questionId;
-          }
-        });
-      }
-    });
-    console.log(questionIdMappings);
-    const batch = firestore.batch();
-    const emails = new Set<string>();
-    for (const response of formData) {
-      const formDocData: {
-        name: string | null,
-        email: string | null,
-        additionalData: Record<string, string | string[]>
-      } = {
-        name: null,
-        email: null,
-        additionalData: {},
-      };
-      const answers = response.answers;
-      if (!answers) {
-        throw new Error("No answers found");
-      }
-      let ignoreThisResp = false;
-      for (const ans of Object.values(answers)) {
-        console.log(ans.questionId);
-        const questionName = (questionIdMappings[ans.questionId ?? ""] ?? "unknown").trim().toLowerCase(); // should never be unknown, but fail-safe
-        if (questionName === "name") {
-          formDocData.name = assertString(ans.textAnswers?.answers?.[0]?.value);
-        } else if (questionName === "email") {
-          const email = assertString(ans.textAnswers?.answers?.[0]?.value);
-          if (emails.has(email)) {
-            ignoreThisResp = true;
-            break;
-          }
-          emails.add(email);
-          formDocData.email = assertString(ans.textAnswers?.answers?.[0]?.value);
-        } else {
-          const subAnswers = ans.textAnswers?.answers;
-          if (subAnswers) {
-            if (subAnswers.length === 1) {
-              formDocData.additionalData[questionName] = assertString(subAnswers[0].value);
-            } else {
-              formDocData.additionalData[questionName] = subAnswers.map((subAns) => assertString(subAns.value));
-            }
-          }
-        }
-      }
-      if (ignoreThisResp) continue;
-      if (formDocData.name === null) {
-        formDocData.name = "Unknown Name";
-      }
-      if (formDocData.email === null) {
-        formDocData.email = "Unknown Email";
-      }
-      batch.set(
-        firestore.collection("formResponses").doc(assertString(response.responseId)),
-        {
-          ...formDocData,
-          createdAt: new Date(assertString(response.createTime)).getTime(),
-          formId: assertString(formId),
-        },
-      );
-    }
-    await batch.commit();
-    return true;
-  } catch (error) {
-    console.error(error);
-    return false;
-  }
-};
-
-export const deleteDriveFile = async (fileId: string) => {
-  await drive.files.delete({fileId: fileId});
-};
+import {TIMEZONE_MAPPINGS} from "./constants";
 
 export const firestore = admin.firestore();
 export const messaging = admin.messaging();
@@ -261,11 +46,11 @@ export const getOrgDetailsFromAuth = async (authObj: AuthData): Promise<{
   orgId: string,
 }> => {
   const user = await auth.getUser(authObj.uid);
-  let orgId: string | undefined = user.customClaims?.o;
+  const orgId: string | undefined = user.customClaims?.o;
   if (!orgId) {
     throw new Error("Organization ID not found in user claims");
   }
-  return { orgId };
+  return {orgId};
 };
 
 export const getOrgDetailsFromAuthWithInsta = async (authObj: AuthData): Promise<{
@@ -276,7 +61,7 @@ export const getOrgDetailsFromAuthWithInsta = async (authObj: AuthData): Promise
 }> => {
   const user = await auth.getUser(authObj.uid);
   const tok: string | undefined = user.customClaims?.ig;
-  let orgId: string | undefined = user.customClaims?.o;
+  const orgId: string | undefined = user.customClaims?.o;
   let igUserId: string | null = null;
   let igUsername: string | null = null;
   let igName: string | null = null;
@@ -300,7 +85,7 @@ export const getOrgDetailsFromAuthWithInsta = async (authObj: AuthData): Promise
     igUsername = respJson.username;
     igName = respJson.name;
   }
-  return { orgId, igUserId, igUsername, igName };
+  return {orgId, igUserId, igUsername, igName};
 };
 
 export const getUniversityDomain = (authObj: AuthData): string => {

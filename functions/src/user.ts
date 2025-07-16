@@ -42,7 +42,7 @@ export const joinOrg = onCall(async (req) => {
   const authObj = assertLoggedIn(req.auth);
   const email = authObj.token.email;
   if (email === undefined) {
-    throw new HttpsError("internal", "Email undefined");
+    throw new Error("Email undefined");
   }
   assertAllKeys(req.data, ["on"]);
   const on = String(req.data.on);
@@ -87,7 +87,7 @@ export const leaveOrg = onCall(async (req) => {
   const authObj = assertLoggedIn(req.auth);
   const email = authObj.token.email;
   if (email === undefined) {
-    throw new HttpsError("internal", "Email undefined");
+    throw new Error("Email undefined");
   }
   assertAllKeys(req.data, ["on"]);
   const on = String(req.data.on);
@@ -105,7 +105,7 @@ export const leaveOrg = onCall(async (req) => {
     .where("on", "==", on)
     .get();
   if (memberSnapshot.docs.length > 1) {
-    throw new HttpsError("internal", `Inconsistent member mapping length ${memberSnapshot.docs.length}`);
+    throw new Error(`Inconsistent member mapping length ${memberSnapshot.docs.length}`);
   }
   if (memberSnapshot.empty) {
     throw new HttpsError("invalid-argument", "You have not yet joined this organization");
@@ -132,7 +132,7 @@ export const addEvent = onCall(async (req) => {
   assertAllKeys(req.data, ["docId"]);
   const email = authObj.token.email;
   if (email === undefined) {
-    throw new HttpsError("internal", "Undefined email");
+    throw new Error("Undefined email");
   }
   const rsvpMode = req.data.rsvpMode = String(req.data.rsvpMode ?? "accepted");
   if (!["accepted", "tentative", "declined"].includes(rsvpMode)) {
@@ -145,8 +145,8 @@ export const addEvent = onCall(async (req) => {
   if (doc.data()?.universityDomain !== universityDomain) {
     throw new HttpsError("permission-denied", `User ${email} cannot join ${docId}`);
   }
-  const attendanceDocRef = firestore.collection("attendances").doc(docId);
-  await attendanceDocRef.update({
+  const rsvpDocRef = firestore.collection("rsvps").doc(docId);
+  await rsvpDocRef.update({
     accepted: FieldValue.arrayRemove(email),
     declined: FieldValue.arrayRemove(email),
     tentative: FieldValue.arrayRemove(email),
@@ -196,24 +196,24 @@ export const deleteUser = onCall(async (req) => {
   const authObj = assertLoggedIn(req.auth);
   const email = authObj.token.email;
   if (email === undefined) {
-    throw new HttpsError("internal", "Undefined email");
+    throw new Error("Undefined email");
   }
   const promises: Promise<unknown>[] = [];
   promises.push(firestore.collection("users").doc(authObj.uid).delete({exists: true}));
   const [
     memberSnapshot,
     fcmSnapshot,
-    attendanceSnapshot1,
-    attendanceSnapshot2,
-    attendanceSnapshot3,
-    attendanceSnapshot4,
+    rsvpSnapshot1,
+    rsvpSnapshot2,
+    rsvpSnapshot3,
+    rsvpSnapshot4,
   ] = await Promise.all([
     firestore.collection("memberMappings").where("by", "==", email).get(),
     firestore.collection("fcmTokens").where("user", "==", authObj.uid).get(),
-    firestore.collection("attendances").where("accepted", "array-contains", email).get(),
-    firestore.collection("attendances").where("declined", "array-contains", email).get(),
-    firestore.collection("attendances").where("tentative", "array-contains", email).get(),
-    firestore.collection("attendances").where("notResponded", "array-contains", email).get(),
+    firestore.collection("rsvps").where("accepted", "array-contains", email).get(),
+    firestore.collection("rsvps").where("declined", "array-contains", email).get(),
+    firestore.collection("rsvps").where("tentative", "array-contains", email).get(),
+    firestore.collection("rsvps").where("notResponded", "array-contains", email).get(),
   ]);
   memberSnapshot.docs.forEach((doc) => {
     const on = doc.data().on;
@@ -228,16 +228,16 @@ export const deleteUser = onCall(async (req) => {
   fcmSnapshot.docs.forEach((doc) => {
     promises.push(doc.ref.delete({exists: true}));
   });
-  attendanceSnapshot1.docs.forEach((doc) => {
+  rsvpSnapshot1.docs.forEach((doc) => {
     promises.push(doc.ref.update({accepted: FieldValue.arrayRemove(email)}));
   });
-  attendanceSnapshot2.docs.forEach((doc) => {
+  rsvpSnapshot2.docs.forEach((doc) => {
     promises.push(doc.ref.update({declined: FieldValue.arrayRemove(email)}));
   });
-  attendanceSnapshot3.docs.forEach((doc) => {
+  rsvpSnapshot3.docs.forEach((doc) => {
     promises.push(doc.ref.update({tentative: FieldValue.arrayRemove(email)}));
   });
-  attendanceSnapshot4.docs.forEach((doc) => {
+  rsvpSnapshot4.docs.forEach((doc) => {
     promises.push(doc.ref.update({notResponded: FieldValue.arrayRemove(email)}));
   });
   promises.push(auth.deleteUser(authObj.uid));

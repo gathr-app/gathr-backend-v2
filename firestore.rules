@@ -11,7 +11,7 @@ service cloud.firestore {
       allow write: if false;
     }
     
-    match /igProfileMappings/{igProfileMappingId} {
+    match /profileMappings/{profileMappingId} {
     	allow read: if isSignedIn();
       allow write: if false;
     }
@@ -31,7 +31,7 @@ service cloud.firestore {
       allow write: if false;
     }
     
-    match /attendances/{attendanceItem} {
+    match /rsvps/{rsvpItem} {
     	allow read: if isSignedIn();
       allow write: if false;
     }
@@ -46,8 +46,15 @@ service cloud.firestore {
       allow write: if false;
     }
     
-    match /formResponses/{formResponseItem} {
+    match /attendanceFormResponses/{attendanceFormResponseItem} {
+      allow create: if true;
     	allow read: if isSignedIn();
+      allow update: if false;
+      allow delete: if false;
+    }
+
+    match /attendanceFormConfigs/{attendanceFormConfigItem} {
+    	allow read: if true;
       allow write: if false;
     }
     

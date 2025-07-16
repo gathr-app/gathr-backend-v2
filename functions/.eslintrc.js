@@ -35,5 +35,6 @@ module.exports = {
     "@typescript-eslint/ban-ts-comment": ["error", {
       "ts-ignore": false,
     }],
+    "@typescript-eslint/no-explicit-any": "off",
   },
 };

@@ -1,7 +1,7 @@
 {
   "indexes": [
     {
-      "collectionGroup": "attendances",
+      "collectionGroup": "rsvps",
       "queryScope": "COLLECTION",
       "fields": [
         {
@@ -15,7 +15,7 @@
       ]
     },
     {
-      "collectionGroup": "attendances",
+      "collectionGroup": "rsvps",
       "queryScope": "COLLECTION",
       "fields": [
         {
@@ -29,7 +29,7 @@
       ]
     },
     {
-      "collectionGroup": "attendances",
+      "collectionGroup": "rsvps",
       "queryScope": "COLLECTION",
       "fields": [
         {
@@ -43,7 +43,7 @@
       ]
     },
     {
-      "collectionGroup": "attendances",
+      "collectionGroup": "rsvps",
       "queryScope": "COLLECTION",
       "fields": [
         {
@@ -57,7 +57,7 @@
       ]
     },
     {
-      "collectionGroup": "formResponses",
+      "collectionGroup": "attendanceFormResponses",
       "queryScope": "COLLECTION",
       "fields": [
         {
@@ -87,7 +87,7 @@
           "order": "DESCENDING"
         },
         {
-          "fieldPath": "username",
+          "fieldPath": "shortName",
           "order": "DESCENDING"
         }
       ]
@@ -111,7 +111,7 @@
       "queryScope": "COLLECTION",
       "fields": [
         {
-          "fieldPath": "igUserId",
+          "fieldPath": "orgId",
           "order": "ASCENDING"
         },
         {
@@ -125,7 +125,7 @@
       "queryScope": "COLLECTION",
       "fields": [
         {
-          "fieldPath": "igUserId",
+          "fieldPath": "orgId",
           "order": "ASCENDING"
         },
         {
@@ -139,7 +139,7 @@
       "queryScope": "COLLECTION",
       "fields": [
         {
-          "fieldPath": "igUserId",
+          "fieldPath": "orgId",
           "order": "ASCENDING"
         },
         {

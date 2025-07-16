@@ -17,6 +17,9 @@ export const TIMEZONE_MAPPINGS: Record<string, string> = {
   "gmail.com": "America/New_York",
 };
 
+export const LICENSED_DOMAINS = ["sfcollege.edu", "gmail.com"];
+export const UNLICENSED_DOMAINS = ["ufl.edu"];
+
 export const allMajors = [
   "Accounting",
   "Advertising",

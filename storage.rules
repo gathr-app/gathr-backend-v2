@@ -1,10 +1,30 @@
 rules_version = '2';
 
-// Craft rules based on data in your Firestore database
-// allow write: if firestore.get(
-//    /databases/(default)/documents/users/$(request.auth.uid)).data.isAdmin;
 service firebase.storage {
   match /b/{bucket}/o {
+  	function isSignedIn() {
+      return request.auth != null;
+    }
+    match /posts/{allPaths=**} {
+      allow read: if isSignedIn();
+      allow write: if false;
+    }
+    match /profilePics/{allPaths=**} {
+      allow read: if true;
+      allow write: if false;
+    }
+    match /categories/{allPaths=**} {
+      allow read: if true;
+      allow write: if false;
+    }
+    match /onboarding/{allPaths=**} {
+      allow read: if true;
+      allow write: if false;
+    }
+    match /temppost/{orgId}/{allPaths=**} {
+      allow read: if false;
+      allow write: if isSignedIn() && request.auth.token.o == orgId;
+    }
     match /{allPaths=**} {
       allow read, write: if false;
     }

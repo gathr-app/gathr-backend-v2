@@ -1,9 +1,8 @@
 import {CallableRequest, HttpsError, onCall} from "firebase-functions/https";
-import {assertAllKeys, assertLoggedIn, validateArg, firestore, storage, getOrgDetailsFromAuth, getUniversityDomain, auth, provisionNewAttendanceForm, getFormFiles, retrieveFormResponsesHelper, saveFormDataHelper, deleteDriveFile, secondsSince1970, sendPushNotifToMemberList, getUserTimeZone} from "./utils";
-import {allCategoriesSet, allMajorsSet, allTagsSet, EMAIL_APP_PASSWORD, PROJECT_ID, appConstants} from "./constants";
+import {assertAllKeys, assertLoggedIn, validateArg, firestore, storage, getOrgDetailsFromAuth, getUniversityDomain, auth, sendPushNotifToMemberList, getUserTimeZone} from "./utils";
+import {allCategoriesSet, allMajorsSet, allTagsSet, EMAIL_APP_PASSWORD, PROJECT_ID, appConstants, LICENSED_DOMAINS} from "./constants";
 import {FieldValue} from "firebase-admin/firestore";
 import {getDownloadURL} from "firebase-admin/storage";
-import {onSchedule} from "firebase-functions/scheduler";
 import {UserRecord} from "firebase-admin/auth";
 import {AuthData} from "firebase-functions/tasks";
 import * as nodemailer from "nodemailer";
@@ -68,6 +67,25 @@ const sendAttendanceFormMail = async (authObj: AuthData, formId: string, title: 
   await transporter.sendMail(mailOptions);
 };
 
+export const setOrgClaimsIfPresent = onCall(async (req) => {
+  const authObj = assertLoggedIn(req.auth);
+  if (!LICENSED_DOMAINS.includes(getUniversityDomain(authObj))) {
+    throw new HttpsError("permission-denied", "This domain is not licensed");
+  }
+  const user = await auth.getUser(authObj.uid);
+  const snapshot = await firestore.collection("orgOwnerMappings").where("email", "==", authObj.token.email).get();
+  const orgData = snapshot.docs[0]?.data();
+  if (!orgData) {
+    throw new HttpsError("permission-denied", "User does not have an organization");
+  }
+  const existingClaims = user.customClaims ?? {};
+  const newClaims = {
+    ...existingClaims,
+    o: orgData.orgId,
+  };
+  await auth.setCustomUserClaims(authObj.uid, newClaims);
+});
+
 export const sendMail = onCall({secrets: [EMAIL_APP_PASSWORD]}, async (req) => {
   const authObj = assertLoggedIn(req.auth);
   const transporter = nodemailer.createTransport({
@@ -111,9 +129,9 @@ const formatDateLocal = (date: number, tz: string) => {
 
 const sendCreateUpdateDeleteMessage = async (mode: "create" | "update" | "delete", recipients: string[], authObj: AuthData, docId: string, orgId: string, updateMessage: string, title: string, location: string, startDate: number, endDate: number, oldTitle?: string, oldLocation?: string, oldStart?: number, oldEnd?: number): Promise<boolean> => {
   const doc = await firestore.collection("profileMappings").doc(orgId).get();
-  const orgName = doc.data()?.orgName as string | undefined;
+  const orgName = doc.data()?.shortName as string | undefined;
   if (orgName === undefined) {
-    throw new HttpsError("internal", "Organization name not found");
+    throw new Error("Organization name not found");
   }
   try {
     const tz = getUserTimeZone(authObj);
@@ -215,7 +233,7 @@ interface PostPartialData {
 const createUpdatePostCommon = async (req: CallableRequest): Promise<PostPartialData> => {
   const authObj = assertLoggedIn(req.auth);
   const universityDomain = getUniversityDomain(authObj);
-  assertAllKeys(req.data, ["mediaId", "title", "description", "mediaSentCount", "startDate", "endDate", "location", "tags", "permalink"]);
+  assertAllKeys(req.data, ["mediaId", "title", "description", "mediaFileNames", "startDate", "endDate", "location", "tags", "permalink"]);
   const mediaId = String(req.data.mediaId);
   const title = String(req.data.title);
   const description = req.data.description === null ? null : String(req.data.description);
@@ -225,7 +243,6 @@ const createUpdatePostCommon = async (req: CallableRequest): Promise<PostPartial
   const location = String(req.data.location);
   const tags = req.data.tags as string[];
   const permalink = String(req.data.permalink);
-  validateArg(mediaId, "mediaId", (arg) => /^\d+$/.test(arg as string) || (arg as string).slice(0, 6) === "manual");
   validateArg(title, "title", (arg) => (arg as string).length <= 100 && (arg as string).length > 0);
   validateArg(description, "description", (arg) => arg === null || (arg as string).length <= 2500);
   validateArg(mediaFileNames, "mediaFileNames", (arg) => {
@@ -254,7 +271,7 @@ const createUpdatePostCommon = async (req: CallableRequest): Promise<PostPartial
     return true;
   });
   const {orgId} = await getOrgDetailsFromAuth(authObj);
-  
+
   const postPartialData: PostPartialData = {
     mediaId: mediaId,
     orgId: orgId,
@@ -269,9 +286,9 @@ const createUpdatePostCommon = async (req: CallableRequest): Promise<PostPartial
   };
   if (!req.data.filesUnchanged) {
     const bucket = storage.bucket();
-    const newFileUrlsAfterMoving = mediaFileNames.map(async (mediaFileName) => {
+    const newFileUrlsAfterMoving = mediaFileNames.map(async (mediaFileName, idx) => {
       const oldPath = `temppost/${orgId}/${mediaFileName}`;
-      const newPath = `posts/${orgId}/${mediaId}/${mediaFileName}`;
+      const newPath = `posts/${orgId}/${mediaId}/${mediaFileName.split("_")[0]}_${idx}`;
       const oldFile = bucket.file(oldPath);
       let [exists] = await oldFile.exists();
       if (!exists) {
@@ -281,7 +298,7 @@ const createUpdatePostCommon = async (req: CallableRequest): Promise<PostPartial
       const newFile = bucket.file(newPath);
       [exists] = await newFile.exists();
       if (!exists) {
-        throw new HttpsError("internal", `Destination file ${mediaFileName} does not exist`);
+        throw new Error(`Destination file ${mediaFileName} does not exist`);
       }
       return getDownloadURL(newFile);
     });
@@ -302,11 +319,11 @@ const createUpdatePostCommon = async (req: CallableRequest): Promise<PostPartial
 
 export const createPost = onCall({serviceAccount: `gathr-events@${PROJECT_ID}.iam.gserviceaccount.com`, secrets: [EMAIL_APP_PASSWORD]}, async (req) => {
   const authObj = assertLoggedIn(req.auth);
-  const postPartialData = await createUpdatePostCommon(req);
-  const formId = await provisionNewAttendanceForm(postPartialData.title, req.auth?.token.email ?? "");
-  if (!formId) {
-    throw new HttpsError("internal", "Failed to create Attendance Form. Please delete this post and try again. If this issue persists, please contact us.");
+  if (req.data.filesUnchanged) {
+    throw new Error("The `filesUnchanged` option is not allowed");
   }
+  const postPartialData = await createUpdatePostCommon(req);
+  const formId = crypto.randomUUID();
   const postDoc = await firestore.collection("posts").add({
     ...postPartialData,
     createdAt: FieldValue.serverTimestamp(),
@@ -315,22 +332,32 @@ export const createPost = onCall({serviceAccount: `gathr-events@${PROJECT_ID}.ia
   });
   const doc = await firestore.collection("memberLists").doc(postPartialData.orgId).get();
   const memberData = doc.data();
-  if (memberData === undefined) throw new HttpsError("internal", "Undefined member data");
+  if (memberData === undefined) throw new Error("Undefined member data");
   const memberList = memberData.memberList;
+  const batch = firestore.batch();
+  batch.create(firestore.collection("rsvps").doc(postDoc.id), {
+    accepted: [],
+    declined: [],
+    tentative: [],
+    notResponded: memberList,
+    formId: formId,
+    startDateWithEntropy: postPartialData.startDate + Math.random(), // prevent collisions during pagination
+    points: 0,
+  });
+  batch.create(firestore.collection("attendanceFormConfigs").doc(), {
+    title: postPartialData.title,
+    univesityDomain: getUniversityDomain(authObj),
+    formId: formId,
+  });
   await Promise.all([
-    firestore.collection("attendances").doc(postDoc.id).create({
-      accepted: [],
-      declined: [],
-      tentative: [],
-      notResponded: memberList,
-      formId: formId,
-      startDateWithEntropy: postPartialData.startDate + Math.random(), // prevent collisions during pagination
-      points: 0,
-    }),
+    batch.commit(),
     sendAttendanceFormMail(authObj, formId, postPartialData.title),
   ]);
   await sendCreateUpdateDeleteMessage("create", memberList, authObj, postDoc.id, postPartialData.orgId, "", postPartialData.title, postPartialData.location, postPartialData.startDate, postPartialData.endDate);
-  return postDoc.id;
+  return {
+    docId: postDoc.id,
+    imageUrls: postPartialData.mediaUrls
+  };
 });
 
 export const updatePost = onCall(async (req) => {
@@ -350,31 +377,33 @@ export const updatePost = onCall(async (req) => {
     ...postPartialData,
     updateCount: FieldValue.increment(1),
   });
-  const attendanceDocRef = firestore.collection("attendances").doc(doc.id);
-  const attendanceDoc = await attendanceDocRef.get();
-  const attendanceData = attendanceDoc.data();
-  if (attendanceData === undefined) throw new HttpsError("internal", "Undefined attendance data");
+  const rsvpDocRef = firestore.collection("rsvps").doc(doc.id);
+  const rsvpDoc = await rsvpDocRef.get();
+  const rsvpData = rsvpDoc.data();
+  if (rsvpData === undefined) throw new Error("Undefined rsvp data");
   const allAttendees = [
-    ...attendanceData.accepted,
-    ...attendanceData.tentative,
-    ...attendanceData.declined,
-    ...attendanceData.notResponded,
+    ...rsvpData.accepted,
+    ...rsvpData.tentative,
+    ...rsvpData.declined,
+    ...rsvpData.notResponded,
   ];
-  await attendanceDocRef.update({
+  await rsvpDocRef.update({
     accepted: [],
     declined: [],
     tentative: [],
     notResponded: allAttendees,
   });
   await sendCreateUpdateDeleteMessage("update", allAttendees, authObj, doc.id, postPartialData.orgId, String(req.data.updateMessage), postPartialData.title, postPartialData.location, postPartialData.startDate, postPartialData.endDate, docData.title, docData.location, docData.startDate, docData.endDate);
-  return doc.id;
+  return {
+    docId: doc.id,
+    imageUrls: postPartialData.mediaUrls ?? docData.mediaUrls,
+  };
 });
 
 export const deletePost = onCall(async (req) => {
   const authObj = assertLoggedIn(req.auth);
   assertAllKeys(req.data, ["mediaId"]);
   const mediaId = String(req.data.mediaId);
-  validateArg(mediaId, "mediaId", (arg) => /^\d+$/.test(arg as string));
   validateArg(req.data.updateMessage, "updateMessage", (arg) => String(arg).length <= 500);
   const {orgId} = await getOrgDetailsFromAuth(authObj);
   const snapshot = await firestore.collection("posts").where("mediaId", "==", mediaId).get();
@@ -386,14 +415,14 @@ export const deletePost = onCall(async (req) => {
   if (orgId !== docData.orgId) {
     throw new HttpsError("permission-denied", "Not allowed to access this ID");
   }
-  const attendanceDoc = await firestore.collection("attendances").doc(doc.id).get();
-  const attendanceData = attendanceDoc.data();
-  if (attendanceData === undefined) throw new HttpsError("internal", "Undefined attendance data");
+  const rsvpDoc = await firestore.collection("rsvps").doc(doc.id).get();
+  const rsvpData = rsvpDoc.data();
+  if (rsvpData === undefined) throw new Error("Undefined rsvp data");
   const allAttendees = [
-    ...attendanceData.accepted,
-    ...attendanceData.tentative,
-    ...attendanceData.declined,
-    ...attendanceData.notResponded,
+    ...rsvpData.accepted,
+    ...rsvpData.tentative,
+    ...rsvpData.declined,
+    ...rsvpData.notResponded,
   ];
   const batch = firestore.batch();
   batch.delete(
@@ -401,7 +430,7 @@ export const deletePost = onCall(async (req) => {
     {exists: true},
   );
   batch.delete(
-    firestore.collection("attendances").doc(doc.id),
+    firestore.collection("rsvps").doc(doc.id),
     {exists: true},
   );
   // we do the following 3 steps sequentially as a failure in parallel can cause problems
@@ -424,7 +453,7 @@ export const updatePoints = onCall(async (req) => {
   if (doc.data()?.orgId !== orgId) {
     throw new HttpsError("permission-denied", "Not allowed to access this post");
   }
-  await firestore.collection("attendances").doc(req.data.docId).update({points});
+  await firestore.collection("rsvps").doc(req.data.docId).update({points});
 });
 
 export const updateOrg = onCall(async (req) => {
@@ -471,68 +500,6 @@ export const updateOrg = onCall(async (req) => {
   }
   if (Object.keys(newData).length === 0) return;
   await firestore.collection("profileMappings").doc(orgId).update(newData);
-});
-
-// ***** REMOVED *****
-// no current need to constantly fetch form: might re-add if push notifications needed
-// export const saveFormResponsesCron = onSchedule({
-//   schedule: "0 * * * *",
-//   serviceAccount: "gathr-events@gathr-v2-3afca.iam.gserviceaccount.com",
-// }, async () => {
-//   const files = await getFormFiles();
-//   const BATCH_SIZE = 150;
-//   for (let i = 0; i < files.length; i = i + BATCH_SIZE) {
-//     const fileBatch = files.slice(i, i + BATCH_SIZE);
-//     const formData = await Promise.all(
-//       fileBatch.map(async (file) => {
-//         const response = await retrieveFormResponsesHelper(file.id);
-//         return {id: file.id, response}; // Preserve the id
-//       })
-//     );
-//     await Promise.all(formData.map((formResp) => saveFormDataHelper(formResp.id, formResp.response)));
-//     if (i + BATCH_SIZE < files.length) {
-//       await new Promise((res) => {
-//         setTimeout(res, 65000);
-//       }); // avoid rate limit
-//     }
-//   }
-// });
-
-export const saveFormResponsesManual = onCall({serviceAccount: `gathr-events@${PROJECT_ID}.iam.gserviceaccount.com`}, async (req) => {
-  assertLoggedIn(req.auth);
-  assertAllKeys(req.data, ["formId"]);
-  const formId = String(req.data.formId);
-  const formResp = await retrieveFormResponsesHelper(formId);
-  if (!formResp) {
-    throw new HttpsError("internal", "Failed to retrieve form data");
-  }
-  await saveFormDataHelper(formId, formResp);
-});
-
-export const deleteOldFormFiles = onSchedule("0 0 1 */6 *", async () => {
-  const files = await getFormFiles();
-  const maxFileAge = 365 * 24 * 60 * 60;
-  const currentTimestamp = secondsSince1970();
-  const BATCH_SIZE = 150;
-  const filesToDelete = files.filter((file) =>
-    file.id && file.createdTime &&
-    Math.floor(new Date(file.createdTime).getTime() / 1000) < currentTimestamp - maxFileAge
-  );
-  for (let i = 0; i < filesToDelete.length; i += BATCH_SIZE) {
-    const batch = filesToDelete.slice(i, i + BATCH_SIZE);
-    const deletePromises = batch.map((file) => file.id ? deleteDriveFile(file.id) : Promise.resolve());
-    await Promise.allSettled(deletePromises);
-    await new Promise((res) => {
-      setTimeout(res, 65000);
-    }); // avoid rate limit
-  }
-  console.log("Old forms deleted successfully.");
-  const oneYearAgo = new Date();
-  oneYearAgo.setFullYear(oneYearAgo.getFullYear() - 1);
-  const snapshot = await firestore.collection("formResponses").where("createdAt", "<=", oneYearAgo.getTime()).get();
-  const responseDeletePromises = snapshot.docs.map((doc) => doc.ref.delete());
-  await Promise.allSettled(responseDeletePromises);
-  console.log("Old form responses deleted successfully.");
 });
 
 export const getNamesForEmails = onCall(async (req) => {
