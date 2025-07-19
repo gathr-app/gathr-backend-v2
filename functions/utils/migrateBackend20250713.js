@@ -1,5 +1,6 @@
 import admin from "firebase-admin";
 import {getDownloadURL} from "firebase-admin/storage";
+import sharp from "sharp";
 
 const isProd = process.argv[2] === "prod";
 const bucketName = isProd ? "gathr-v2-3afca.appspot.com" : "gathr-v2-test.firebasestorage.app";
@@ -31,7 +32,9 @@ const [postFiles] = await bucket.getFiles({
 for (const postFile of postFiles) {
   const [_, igUserId, igMediaId, idx] = postFile.name.split("/");
   if (postMediaIds.includes(igMediaId)) {
-    const newPath = `posts/${orgDocIdReplacements[igUserId]}/instagram_${igMediaId}/image_${idx}`;
+    const [fileBuffer] = await postFile.download();
+    const { width, height } = await sharp(fileBuffer).metadata();
+    const newPath = `posts/${orgDocIdReplacements[igUserId]}/instagram_${igMediaId}/image_${idx}_${width}_${height}`;
     await postFile.move(newPath);
     if (mediaIdDownloadUrlMappings[igMediaId] === undefined) {
       mediaIdDownloadUrlMappings[igMediaId] = []
@@ -111,6 +114,19 @@ for (const doc of memberLists.docs) {
   batch.create(newDoc, docData);
   batch.delete(doc.ref, { exists: true });
 }
+
+const rsvps = await firestore.collection("attendances").get();
+for (const doc of rsvps.docs) {
+  batch.create(
+    firestore.collection("rsvps").doc(doc.id),
+    doc.data()
+  );
+}
+
+firestore.collection("metadata").doc("licenseMappings").create({
+  licensed: ["sfcollege.edu"],
+  nonLicensed: ["ufl.edu", "gmail.com"]
+})
 
 console.log("Attempting to write to firestore...");
 await batch.commit();

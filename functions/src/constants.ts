@@ -14,11 +14,9 @@ export const appConstants = {
 
 export const TIMEZONE_MAPPINGS: Record<string, string> = {
   "ufl.edu": "America/New_York",
+  "sfcollege.edu": "America/New_York",
   "gmail.com": "America/New_York",
 };
-
-export const LICENSED_DOMAINS = ["sfcollege.edu", "gmail.com"];
-export const UNLICENSED_DOMAINS = ["ufl.edu"];
 
 export const allMajors = [
   "Accounting",

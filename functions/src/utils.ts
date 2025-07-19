@@ -146,3 +146,20 @@ export const sendPushNotifToMemberList = async (memberList: string[], message: B
     return false;
   }
 };
+
+export const checkIsLicensed = async (authObj: AuthData) => {
+  const doc = await firestore.collection("metadata").doc("licenseMappings").get();
+  const licensed: string[] | undefined = doc.data()?.licensed;
+  const nonLicensed: string[] | undefined = doc.data()?.nonLicensed;
+  if (licensed === undefined || nonLicensed === undefined) {
+    throw new Error("University license mapping does not exist");
+  }
+  const domain = getUniversityDomain(authObj);
+  if (licensed.includes(domain)) {
+    return true;
+  } else if (nonLicensed.includes(domain)) {
+    return false;
+  } else {
+    throw new Error("Domain is not authorized");
+  }
+};

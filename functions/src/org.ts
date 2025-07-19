@@ -1,6 +1,6 @@
 import {CallableRequest, HttpsError, onCall} from "firebase-functions/https";
-import {assertAllKeys, assertLoggedIn, validateArg, firestore, storage, getOrgDetailsFromAuth, getUniversityDomain, auth, sendPushNotifToMemberList, getUserTimeZone} from "./utils";
-import {allCategoriesSet, allMajorsSet, allTagsSet, EMAIL_APP_PASSWORD, PROJECT_ID, appConstants, LICENSED_DOMAINS} from "./constants";
+import {assertAllKeys, assertLoggedIn, validateArg, firestore, storage, getOrgDetailsFromAuth, getUniversityDomain, auth, sendPushNotifToMemberList, getUserTimeZone, checkIsLicensed} from "./utils";
+import {allCategoriesSet, allMajorsSet, allTagsSet, EMAIL_APP_PASSWORD, PROJECT_ID, appConstants} from "./constants";
 import {FieldValue} from "firebase-admin/firestore";
 import {getDownloadURL} from "firebase-admin/storage";
 import {UserRecord} from "firebase-admin/auth";
@@ -67,13 +67,14 @@ const sendAttendanceFormMail = async (authObj: AuthData, formId: string, title: 
   await transporter.sendMail(mailOptions);
 };
 
-export const setOrgClaimsIfPresent = onCall(async (req) => {
+export const setLicensedOrgClaimsIfPresent = onCall(async (req) => {
   const authObj = assertLoggedIn(req.auth);
-  if (!LICENSED_DOMAINS.includes(getUniversityDomain(authObj))) {
+  const isLicensed = await checkIsLicensed(authObj);
+  if (!isLicensed) {
     throw new HttpsError("permission-denied", "This domain is not licensed");
   }
   const user = await auth.getUser(authObj.uid);
-  const snapshot = await firestore.collection("orgOwnerMappings").where("email", "==", authObj.token.email).get();
+  const snapshot = await firestore.collection("licensedOrgOwnerMappings").where("email", "==", authObj.token.email).get();
   const orgData = snapshot.docs[0]?.data();
   if (!orgData) {
     throw new HttpsError("permission-denied", "User does not have an organization");
@@ -237,7 +238,7 @@ const createUpdatePostCommon = async (req: CallableRequest): Promise<PostPartial
   const mediaId = String(req.data.mediaId);
   const title = String(req.data.title);
   const description = req.data.description === null ? null : String(req.data.description);
-  const mediaFileNames = req.data.mediaFileNames as string[];
+  const mediaFileNames = req.data.mediaFileNames as { name: string, width: number, height: number }[];
   const startDate = Number(req.data.startDate);
   const endDate = Number(req.data.endDate);
   const location = String(req.data.location);
@@ -249,7 +250,9 @@ const createUpdatePostCommon = async (req: CallableRequest): Promise<PostPartial
     if (!Array.isArray(arg)) return false;
     if (arg.length > appConstants.MAX_MEDIA_PER_POST) return false; // max media per post
     for (const item of arg) {
-      if (typeof item !== "string") return false;
+      if (typeof item.name !== "string") return false;
+      if (typeof item.width !== "number") return false;
+      if (typeof item.height !== "number") return false;
     }
     return true;
   });
@@ -286,26 +289,26 @@ const createUpdatePostCommon = async (req: CallableRequest): Promise<PostPartial
   };
   if (!req.data.filesUnchanged) {
     const bucket = storage.bucket();
-    const newFileUrlsAfterMoving = mediaFileNames.map(async (mediaFileName, idx) => {
-      const oldPath = `temppost/${orgId}/${mediaFileName}`;
-      const newPath = `posts/${orgId}/${mediaId}/${mediaFileName.split("_")[0]}_${idx}`;
+    const newFileUrlsAfterMoving = mediaFileNames.map(async (mediaFileName) => {
+      const oldPath = `temppost/${orgId}/${mediaFileName.name}`;
+      const newPath = `posts/${orgId}/${mediaId}/${mediaFileName.name}_${mediaFileName.width}_${mediaFileName.height}`;
       const oldFile = bucket.file(oldPath);
       let [exists] = await oldFile.exists();
       if (!exists) {
-        throw new HttpsError("invalid-argument", `Source file ${mediaFileName} does not exist`);
+        throw new HttpsError("invalid-argument", `Source file ${mediaFileName.name} does not exist`);
       }
       await oldFile.copy(newPath);
       const newFile = bucket.file(newPath);
       [exists] = await newFile.exists();
       if (!exists) {
-        throw new Error(`Destination file ${mediaFileName} does not exist`);
+        throw new Error(`Destination file ${mediaFileName.name} does not exist`);
       }
       return getDownloadURL(newFile);
     });
     const fileCleanUpPromises = bucket.getFiles({
       prefix: `posts/${orgId}/${mediaId}/`,
     }).then(([files]) => {
-      const unwantedFiles = files.filter((file) => !mediaFileNames.includes(file.name.split("/").pop() ?? ""));
+      const unwantedFiles = files.filter((file) => !mediaFileNames.map((mediaFile) => mediaFile.name).includes(file.name.split("/").pop() ?? ""));
       return Promise.all(unwantedFiles.map((file) => file.delete()));
     });
     const [mediaUrls] = await Promise.all([
@@ -356,7 +359,7 @@ export const createPost = onCall({serviceAccount: `gathr-events@${PROJECT_ID}.ia
   await sendCreateUpdateDeleteMessage("create", memberList, authObj, postDoc.id, postPartialData.orgId, "", postPartialData.title, postPartialData.location, postPartialData.startDate, postPartialData.endDate);
   return {
     docId: postDoc.id,
-    imageUrls: postPartialData.mediaUrls
+    mediaUrls: postPartialData.mediaUrls,
   };
 });
 
@@ -396,7 +399,7 @@ export const updatePost = onCall(async (req) => {
   await sendCreateUpdateDeleteMessage("update", allAttendees, authObj, doc.id, postPartialData.orgId, String(req.data.updateMessage), postPartialData.title, postPartialData.location, postPartialData.startDate, postPartialData.endDate, docData.title, docData.location, docData.startDate, docData.endDate);
   return {
     docId: doc.id,
-    imageUrls: postPartialData.mediaUrls ?? docData.mediaUrls,
+    mediaUrls: postPartialData.mediaUrls ?? docData.mediaUrls,
   };
 });
 

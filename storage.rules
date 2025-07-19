@@ -21,9 +21,9 @@ service firebase.storage {
       allow read: if true;
       allow write: if false;
     }
-    match /temppost/{orgId}/{allPaths=**} {
+    match /temppost/{orgId}/{filename} {
       allow read: if false;
-      allow write: if isSignedIn() && request.auth.token.o == orgId;
+      allow write: if isSignedIn() && request.auth.token.o == orgId && filename.matches("^(image|video)_([0-9]|1[0-9]|20)$") && request.resource.size < 30 * 1024 * 1024;
     }
     match /{allPaths=**} {
       allow read, write: if false;

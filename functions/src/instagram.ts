@@ -6,12 +6,13 @@ import {
   firestore,
   storage,
   getUniversityDomain,
-  sendPushNotifToUid} from "./utils";
+  sendPushNotifToUid,
+  checkIsLicensed} from "./utils";
 import {Auth, ListUsersResult} from "firebase-admin/auth";
 import {onSchedule} from "firebase-functions/scheduler";
 import {UserRecord} from "firebase-functions/v1/auth";
 import {onCall} from "firebase-functions/https";
-import {appConstants, INSTAGRAM_APP_SECRET, UNLICENSED_DOMAINS} from "./constants";
+import {appConstants, INSTAGRAM_APP_SECRET} from "./constants";
 import {AuthData} from "firebase-functions/tasks";
 import {FieldValue} from "firebase-admin/firestore";
 
@@ -35,17 +36,36 @@ const setProfileMappingsFromTokenAndJoinSelf = async (tok: string, universityDom
   const imageBuffer = Buffer.from(await imageResp.arrayBuffer());
   let orgDocRef: FirebaseFirestore.DocumentReference<FirebaseFirestore.DocumentData, FirebaseFirestore.DocumentData>;
   let addOrgClaimPromise;
+  let createNonLicensedIgProfileMappingsPromise;
   const currOrgId: string | undefined = currentClaims.o;
   let existingOrgData: Record<string, any> = {};
   if (currOrgId) {
     orgDocRef = firestore.collection("profileMappings").doc(currOrgId);
     addOrgClaimPromise = Promise.resolve();
+    createNonLicensedIgProfileMappingsPromise = Promise.resolve();
     existingOrgData = (await orgDocRef.get()).data() ?? {};
   } else {
-    if (!UNLICENSED_DOMAINS.includes(getUniversityDomain(authObj))) {
-      throw new Error("This domain is not authorized to provision new accounts.");
+    const isLicensed = await checkIsLicensed(authObj);
+    if (isLicensed) {
+      throw new Error("This domain is not authorized to provision new accounts or use non-licensed account linkage.");
     }
-    orgDocRef = firestore.collection("profileMappings").doc();
+    const mappingCheckSnapshot = await firestore.collection("nonLicensedIgProfileMappings").where("igUserId", "==", respJson.user_id).get();
+    if (mappingCheckSnapshot.docs.length === 1) {
+      const orgId: string | undefined = mappingCheckSnapshot.docs[0].data().orgId;
+      if (!orgId) {
+        throw new Error("Could not find orgId in mapping");
+      }
+      orgDocRef = firestore.collection("profileMappings").doc(orgId);
+      createNonLicensedIgProfileMappingsPromise = Promise.resolve();
+    } else if (mappingCheckSnapshot.docs.length === 0) {
+      orgDocRef = firestore.collection("profileMappings").doc();
+      createNonLicensedIgProfileMappingsPromise = firestore.collection("nonLicensedIgProfileMappings").add({
+        orgId: orgDocRef.id,
+        igUserId: respJson.user_id,
+      });
+    } else {
+      throw new Error(`Invalid count ${mappingCheckSnapshot.docs.length} received for nonLicensedIgProfileMappings check`);
+    }
     addOrgClaimPromise = auth.setCustomUserClaims(authObj.uid, {
       ...currentClaims,
       o: orgDocRef.id,
@@ -123,6 +143,7 @@ const setProfileMappingsFromTokenAndJoinSelf = async (tok: string, universityDom
     uploadProfilePic(),
     joinOwnOrg(),
     addOrgClaimPromise,
+    createNonLicensedIgProfileMappingsPromise,
   ]);
 };
 
@@ -287,5 +308,6 @@ export const unlinkInstagram = onCall(async (req) => {
   const newClaims = {...currentClaims};
   delete newClaims.ig;
   delete newClaims.ie;
+  delete newClaims.il;
   await auth.setCustomUserClaims(authObj.uid, newClaims);
 });
