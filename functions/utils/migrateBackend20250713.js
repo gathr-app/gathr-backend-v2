@@ -25,37 +25,7 @@ const orgClaimsMappings = {};
 const postMediaIds = [];
 const mediaIdDownloadUrlMappings = {};
 
-console.log("Migrating post files...");
-const [postFiles] = await bucket.getFiles({
-  prefix: "posts/"
-});
-for (const postFile of postFiles) {
-  const [_, igUserId, igMediaId, idx] = postFile.name.split("/");
-  if (postMediaIds.includes(igMediaId)) {
-    const [fileBuffer] = await postFile.download();
-    const { width, height } = await sharp(fileBuffer).metadata();
-    const newPath = `posts/${orgDocIdReplacements[igUserId]}/instagram_${igMediaId}/image_${idx}_${width}_${height}`;
-    await postFile.move(newPath);
-    if (mediaIdDownloadUrlMappings[igMediaId] === undefined) {
-      mediaIdDownloadUrlMappings[igMediaId] = []
-    }
-    const downloadUrl = await getDownloadURL(bucket.file(newPath));
-    mediaIdDownloadUrlMappings[igMediaId].push(downloadUrl);
-  } else {
-    await postFile.delete();
-  }
-}
-
-console.log("Migrating profile pic files...");
-const [profilePicFiles] = await bucket.getFiles({
-  prefix: "profilePics/"
-});
-for (const profilePicFile of profilePicFiles) {
-  const [_, igUserId] = profilePicFile.name.split("/");
-  await profilePicFile.move(`profilePics/${orgDocIdReplacements[igUserId]}`);
-}
-
-console.log("Preparing firestore writes...");
+console.log("Migrating orgs...");
 const igProfileMappings = await firestore.collection("igProfileMappings").get();
 for (const doc of igProfileMappings.docs) {
   const docData = doc.data();
@@ -63,6 +33,10 @@ for (const doc of igProfileMappings.docs) {
   delete docDataCopy.name;
   delete docDataCopy.username;
   const newDoc = firestore.collection("profileMappings").doc();
+  batch.create(firestore.collection("nonLicensedIgProfileMappings").doc(), {
+    igUserId: doc.id,
+    orgId: newDoc.id,
+  });
   batch.create(newDoc, {
     ...docDataCopy,
     igUserId: doc.id,
@@ -80,6 +54,43 @@ for (const doc of igProfileMappings.docs) {
   orgClaimsMappings[docData.mostRecentAdmin] = newDoc.id;
 }
 
+console.log("Migrating post files...");
+const [postFiles_] = await bucket.getFiles({
+  prefix: "posts/"
+});
+const postFiles = postFiles_.filter((f) => !f.name.endsWith("/"));
+for (const postFile of postFiles) {
+  const [_, igUserId, igMediaId, idx_] = postFile.name.split("/");
+  const idx = idx_.replaceAll(".jpg", "");
+  const [fileBuffer] = await postFile.download();
+  const { width, height } = await sharp(fileBuffer).metadata();
+  const newPath = `posts/${orgDocIdReplacements[igUserId]}/instagram_${igMediaId}/image_${idx}`;
+  await postFile.move(newPath);
+  if (mediaIdDownloadUrlMappings[igMediaId] === undefined) {
+    mediaIdDownloadUrlMappings[igMediaId] = []
+  }
+  const downloadUrl = await getDownloadURL(bucket.file(newPath));
+  mediaIdDownloadUrlMappings[igMediaId].push({
+    url: downloadUrl,
+    thumbUrl: downloadUrl,
+    type: "image",
+    storageIdx: idx,
+    width: width,
+    height: height,
+  });
+}
+
+console.log("Migrating profile pic files...");
+const [profilePicFiles_] = await bucket.getFiles({
+  prefix: "profilePics/"
+});
+const profilePicFiles = profilePicFiles_.filter((f) => !f.name.endsWith("/"));
+for (const profilePicFile of profilePicFiles) {
+  const [_, igUserId] = profilePicFile.name.split("/");
+  await profilePicFile.move(`profilePics/${orgDocIdReplacements[igUserId]}`);
+}
+
+console.log("Preparing other firestore writes...");
 const allPosts = await firestore.collection("posts").get();
 for (const doc of allPosts.docs) {
   const docData = doc.data();
@@ -121,9 +132,10 @@ for (const doc of rsvps.docs) {
     firestore.collection("rsvps").doc(doc.id),
     doc.data()
   );
+  batch.delete(doc.ref);
 }
 
-firestore.collection("metadata").doc("licenseMappings").create({
+await firestore.collection("metadata").doc("licenseMappings").create({
   licensed: ["sfcollege.edu"],
   nonLicensed: ["ufl.edu", "gmail.com"]
 })

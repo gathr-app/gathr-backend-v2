@@ -32,8 +32,6 @@ const setProfileMappingsFromTokenAndJoinSelf = async (tok: string, universityDom
   if (!respJson.user_id || !respJson.username) {
     throw new Error(`Invalid Instagram profile response: ${JSON.stringify(respJson)}`);
   }
-  const imageResp = await fetch(respJson.profile_picture_url ?? "https://api.dicebear.com/9.x/identicon/png?seed=George");
-  const imageBuffer = Buffer.from(await imageResp.arrayBuffer());
   let orgDocRef: FirebaseFirestore.DocumentReference<FirebaseFirestore.DocumentData, FirebaseFirestore.DocumentData>;
   let addOrgClaimPromise;
   let createNonLicensedIgProfileMappingsPromise;
@@ -41,9 +39,9 @@ const setProfileMappingsFromTokenAndJoinSelf = async (tok: string, universityDom
   let existingOrgData: Record<string, any> = {};
   if (currOrgId) {
     orgDocRef = firestore.collection("profileMappings").doc(currOrgId);
-    addOrgClaimPromise = Promise.resolve();
     createNonLicensedIgProfileMappingsPromise = Promise.resolve();
     existingOrgData = (await orgDocRef.get()).data() ?? {};
+    addOrgClaimPromise = auth.setCustomUserClaims(authObj.uid, currentClaims);
   } else {
     const isLicensed = await checkIsLicensed(authObj);
     if (isLicensed) {
@@ -51,9 +49,14 @@ const setProfileMappingsFromTokenAndJoinSelf = async (tok: string, universityDom
     }
     const mappingCheckSnapshot = await firestore.collection("nonLicensedIgProfileMappings").where("igUserId", "==", respJson.user_id).get();
     if (mappingCheckSnapshot.docs.length === 1) {
-      const orgId: string | undefined = mappingCheckSnapshot.docs[0].data().orgId;
-      if (!orgId) {
-        throw new Error("Could not find orgId in mapping");
+      const nonLicensedOrgData = mappingCheckSnapshot.docs[0].data();
+      const orgId: string | undefined = nonLicensedOrgData.orgId;
+      const universityDomainCheck: string | undefined = nonLicensedOrgData.universityDomain;
+      if (!orgId || !universityDomainCheck) {
+        throw new Error("Could not find orgId and universityDomain in mapping");
+      }
+      if (universityDomainCheck !== universityDomain) {
+        throw new Error("This org is associated with another domain");
       }
       orgDocRef = firestore.collection("profileMappings").doc(orgId);
       createNonLicensedIgProfileMappingsPromise = Promise.resolve();
@@ -62,6 +65,7 @@ const setProfileMappingsFromTokenAndJoinSelf = async (tok: string, universityDom
       createNonLicensedIgProfileMappingsPromise = firestore.collection("nonLicensedIgProfileMappings").add({
         orgId: orgDocRef.id,
         igUserId: respJson.user_id,
+        universityDomain: universityDomain,
       });
     } else {
       throw new Error(`Invalid count ${mappingCheckSnapshot.docs.length} received for nonLicensedIgProfileMappings check`);
@@ -71,11 +75,16 @@ const setProfileMappingsFromTokenAndJoinSelf = async (tok: string, universityDom
       o: orgDocRef.id,
     });
   }
-  const uploadProfilePic = async () => {
+  const uploadProfilePic = async (respJson: any) => {
     const storagePath = `profilePics/${orgDocRef.id}`;
     const bucket = storage.bucket();
     const file = bucket.file(storagePath);
-    await file.save(imageBuffer);
+    const [exists] = await file.exists();
+    if (!exists) {
+      const imageResp = await fetch(respJson.profile_picture_url ?? "https://api.dicebear.com/9.x/identicon/png?seed=George");
+      const imageBuffer = Buffer.from(await imageResp.arrayBuffer());
+      await file.save(imageBuffer);
+    }
   };
   const joinOwnOrg = async () => {
     const memberMappingCollection = firestore.collection("memberMappings");
@@ -140,7 +149,7 @@ const setProfileMappingsFromTokenAndJoinSelf = async (tok: string, universityDom
     firestore.collection("allOrgsUpdates").doc(getUniversityDomain(authObj)).set({
       update: new Date().getTime(),
     }),
-    uploadProfilePic(),
+    uploadProfilePic(respJson),
     joinOwnOrg(),
     addOrgClaimPromise,
     createNonLicensedIgProfileMappingsPromise,
@@ -192,7 +201,6 @@ export const instagramExchangeToken = onCall({secrets: [INSTAGRAM_APP_SECRET]}, 
     ie: secondsSince1970() + expiresIn,
   };
   await setProfileMappingsFromTokenAndJoinSelf(tok, getUniversityDomain(authObj), authObj, updatedClaims);
-  await auth.setCustomUserClaims(authObj.uid, updatedClaims);
   return longLivedData;
 });
 
@@ -227,7 +235,7 @@ const tokenRefreshHelper = async (auth: Auth, user: UserRecord) => {
 
 const postRemindHelper = async (auth: Auth, user: UserRecord) => {
   const currentClaims = user.customClaims ?? {};
-  if (typeof currentClaims.ig !== "string" || currentClaims.in) {
+  if (typeof currentClaims.o !== "string" || typeof currentClaims.ig !== "string" || currentClaims.in) {
     return;
   }
   const mediaUrl = `https://graph.instagram.com/v22.0/me/media?limit=1&fields=id,timestamp&access_token=${currentClaims.ig}`;
@@ -238,13 +246,13 @@ const postRemindHelper = async (auth: Auth, user: UserRecord) => {
   if (igMediaId && postTimestamp) {
     const postTime = Math.floor(new Date(postTimestamp).getTime() / 1000);
     if (typeof currentClaims.il === "number" && postTime > currentClaims.il) {
-      const snapshot = await firestore.collection("posts").where("mediaId", "==", `instagram_${igMediaId}`).get();
+      const snapshot = await firestore.collection("posts").where("mediaId", "==", `instagram_${igMediaId}`).where("orgId", "==", currentClaims.o).get();
       if (!snapshot.empty) return;
       const wittyTitles = [
         "A new event, perhaps?",
         "New post detected!",
       ];
-      sendPushNotifToUid(user.uid, {
+      await sendPushNotifToUid(user.uid, {
         notification: {
           title: wittyTitles[Math.floor(Math.random() * wittyTitles.length)],
           body: "We noticed you posted to Instagram. Click here to create an event from it!",
@@ -258,6 +266,11 @@ const postRemindHelper = async (auth: Auth, user: UserRecord) => {
             aps: {
               sound: "default",
             },
+          },
+        },
+        android: {
+          notification: {
+            sound: "default",
           },
         },
       });
@@ -298,9 +311,10 @@ export const remindOrgIfNewPost = onSchedule("0 * * * *", async () => {
   await applyToAllUsers(postRemindHelper);
 });
 
-export const unlinkInstagram = onCall(async (req) => {
+export const unlinkOrganization = onCall(async (req) => {
   const authObj = assertLoggedIn(req.auth);
   const user = await auth.getUser(authObj.uid);
+  const isLicensed = await checkIsLicensed(authObj);
   const currentClaims = user.customClaims;
   if (currentClaims === undefined) {
     return;
@@ -309,5 +323,8 @@ export const unlinkInstagram = onCall(async (req) => {
   delete newClaims.ig;
   delete newClaims.ie;
   delete newClaims.il;
+  if (!isLicensed) {
+    delete newClaims.o;
+  }
   await auth.setCustomUserClaims(authObj.uid, newClaims);
 });

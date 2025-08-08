@@ -9,9 +9,9 @@ service firebase.storage {
       allow read: if isSignedIn();
       allow write: if false;
     }
-    match /profilePics/{allPaths=**} {
+    match /profilePics/{orgId} {
       allow read: if true;
-      allow write: if false;
+      allow write: if request.auth.token.o == orgId && request.resource.size < 8 * 1024 * 1024;
     }
     match /categories/{allPaths=**} {
       allow read: if true;
@@ -23,7 +23,10 @@ service firebase.storage {
     }
     match /temppost/{orgId}/{filename} {
       allow read: if false;
-      allow write: if isSignedIn() && request.auth.token.o == orgId && filename.matches("^(image|video)_([0-9]|1[0-9]|20)$") && request.resource.size < 30 * 1024 * 1024;
+      allow write: if isSignedIn() && request.auth.token.o == orgId && (
+        (filename.matches("^(video)_([0-9]|1[0-9]|20)$") && request.resource.size < 60 * 1024 * 1024) ||
+        (filename.matches("^(image|thumb_video)_([0-9]|1[0-9]|20)$") && request.resource.size < 8 * 1024 * 1024)
+      );
     }
     match /{allPaths=**} {
       allow read, write: if false;

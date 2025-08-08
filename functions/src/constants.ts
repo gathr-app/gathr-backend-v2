@@ -3,7 +3,7 @@ import {getApp} from "firebase-admin/app";
 
 export const INSTAGRAM_APP_SECRET = defineSecret("INSTAGRAM_APP_SECRET");
 export const INSTAGRAM_WEBHOOK_VERIFY_TOKEN = defineSecret("INSTAGRAM_WEBHOOK_VERIFY_TOKEN");
-export const EMAIL_APP_PASSWORD = defineSecret("EMAIL_APP_PASSWORD");
+export const SMTP2GO_API_KEY = defineSecret("SMTP2GO_API_KEY");
 export const PROJECT_ID = getApp().options.projectId as string;
 
 export const appConstants = {

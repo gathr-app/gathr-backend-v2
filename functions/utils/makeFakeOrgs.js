@@ -1,6 +1,6 @@
 const admin = require("firebase-admin");
 admin.initializeApp({
-  projectId: "gathr-v2-3afca"
+  projectId: "gathr-v2-test"
 });
 
 const studentOrganizations = [

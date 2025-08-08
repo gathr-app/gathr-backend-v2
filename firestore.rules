@@ -47,14 +47,22 @@ service cloud.firestore {
     }
     
     match /attendanceFormResponses/{attendanceFormResponseItem} {
-      allow create: if true;
     	allow read: if isSignedIn();
-      allow update: if false;
-      allow delete: if false;
+      allow write: if false;
     }
 
     match /attendanceFormConfigs/{attendanceFormConfigItem} {
     	allow read: if true;
+      allow write: if false;
+    }
+
+    match /nonLicensedIgProfileMappings/{nonLicensedIgProfileMappingItem} {
+      allow read: if isSignedIn();
+      allow write: if false;
+    }
+
+    match /licensedOrgOwnerMappings/{licensedOrgOwnerMappingItem} {
+      allow read: if isSignedIn();
       allow write: if false;
     }
     
