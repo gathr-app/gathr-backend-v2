@@ -1,62 +1,6 @@
 {
   "indexes": [
     {
-      "collectionGroup": "rsvps",
-      "queryScope": "COLLECTION",
-      "fields": [
-        {
-          "fieldPath": "accepted",
-          "arrayConfig": "CONTAINS"
-        },
-        {
-          "fieldPath": "startDateWithEntropy",
-          "order": "DESCENDING"
-        }
-      ]
-    },
-    {
-      "collectionGroup": "rsvps",
-      "queryScope": "COLLECTION",
-      "fields": [
-        {
-          "fieldPath": "declined",
-          "arrayConfig": "CONTAINS"
-        },
-        {
-          "fieldPath": "startDateWithEntropy",
-          "order": "DESCENDING"
-        }
-      ]
-    },
-    {
-      "collectionGroup": "rsvps",
-      "queryScope": "COLLECTION",
-      "fields": [
-        {
-          "fieldPath": "notResponded",
-          "arrayConfig": "CONTAINS"
-        },
-        {
-          "fieldPath": "startDateWithEntropy",
-          "order": "DESCENDING"
-        }
-      ]
-    },
-    {
-      "collectionGroup": "rsvps",
-      "queryScope": "COLLECTION",
-      "fields": [
-        {
-          "fieldPath": "tentative",
-          "arrayConfig": "CONTAINS"
-        },
-        {
-          "fieldPath": "startDateWithEntropy",
-          "order": "DESCENDING"
-        }
-      ]
-    },
-    {
       "collectionGroup": "attendanceFormResponses",
       "queryScope": "COLLECTION",
       "fields": [
@@ -66,28 +10,6 @@
         },
         {
           "fieldPath": "createdAt",
-          "order": "DESCENDING"
-        }
-      ]
-    },
-    {
-      "collectionGroup": "profileMappings",
-      "queryScope": "COLLECTION",
-      "fields": [
-        {
-          "fieldPath": "tags",
-          "arrayConfig": "CONTAINS"
-        },
-        {
-          "fieldPath": "universityDomain",
-          "order": "ASCENDING"
-        },
-        {
-          "fieldPath": "memberCount",
-          "order": "DESCENDING"
-        },
-        {
-          "fieldPath": "shortName",
           "order": "DESCENDING"
         }
       ]
@@ -111,7 +33,39 @@
       "queryScope": "COLLECTION",
       "fields": [
         {
+          "fieldPath": "expired",
+          "order": "ASCENDING"
+        },
+        {
+          "fieldPath": "endDate",
+          "order": "ASCENDING"
+        }
+      ]
+    },
+    {
+      "collectionGroup": "posts",
+      "queryScope": "COLLECTION",
+      "fields": [
+        {
           "fieldPath": "orgId",
+          "order": "ASCENDING"
+        },
+        {
+          "fieldPath": "createdAt",
+          "order": "DESCENDING"
+        }
+      ]
+    },
+    {
+      "collectionGroup": "posts",
+      "queryScope": "COLLECTION",
+      "fields": [
+        {
+          "fieldPath": "orgId",
+          "order": "ASCENDING"
+        },
+        {
+          "fieldPath": "expired",
           "order": "ASCENDING"
         },
         {
@@ -162,6 +116,28 @@
         },
         {
           "fieldPath": "universityDomain",
+          "order": "ASCENDING"
+        },
+        {
+          "fieldPath": "createdAt",
+          "order": "DESCENDING"
+        }
+      ]
+    },
+    {
+      "collectionGroup": "posts",
+      "queryScope": "COLLECTION",
+      "fields": [
+        {
+          "fieldPath": "tags",
+          "arrayConfig": "CONTAINS"
+        },
+        {
+          "fieldPath": "universityDomain",
+          "order": "ASCENDING"
+        },
+        {
+          "fieldPath": "expired",
           "order": "ASCENDING"
         },
         {
@@ -211,7 +187,159 @@
           "order": "ASCENDING"
         },
         {
+          "fieldPath": "expired",
+          "order": "ASCENDING"
+        },
+        {
+          "fieldPath": "createdAt",
+          "order": "DESCENDING"
+        }
+      ]
+    },
+    {
+      "collectionGroup": "posts",
+      "queryScope": "COLLECTION",
+      "fields": [
+        {
+          "fieldPath": "universityDomain",
+          "order": "ASCENDING"
+        },
+        {
           "fieldPath": "startDate",
+          "order": "DESCENDING"
+        }
+      ]
+    },
+    {
+      "collectionGroup": "profileMappings",
+      "queryScope": "COLLECTION",
+      "fields": [
+        {
+          "fieldPath": "tags",
+          "arrayConfig": "CONTAINS"
+        },
+        {
+          "fieldPath": "universityDomain",
+          "order": "ASCENDING"
+        },
+        {
+          "fieldPath": "memberCount",
+          "order": "DESCENDING"
+        },
+        {
+          "fieldPath": "shortName",
+          "order": "DESCENDING"
+        }
+      ]
+    },
+    {
+      "collectionGroup": "rsvps",
+      "queryScope": "COLLECTION",
+      "fields": [
+        {
+          "fieldPath": "accepted",
+          "arrayConfig": "CONTAINS"
+        },
+        {
+          "fieldPath": "startDateWithEntropy",
+          "order": "ASCENDING"
+        }
+      ]
+    },
+    {
+      "collectionGroup": "rsvps",
+      "queryScope": "COLLECTION",
+      "fields": [
+        {
+          "fieldPath": "accepted",
+          "arrayConfig": "CONTAINS"
+        },
+        {
+          "fieldPath": "startDateWithEntropy",
+          "order": "DESCENDING"
+        }
+      ]
+    },
+    {
+      "collectionGroup": "rsvps",
+      "queryScope": "COLLECTION",
+      "fields": [
+        {
+          "fieldPath": "declined",
+          "arrayConfig": "CONTAINS"
+        },
+        {
+          "fieldPath": "startDateWithEntropy",
+          "order": "ASCENDING"
+        }
+      ]
+    },
+    {
+      "collectionGroup": "rsvps",
+      "queryScope": "COLLECTION",
+      "fields": [
+        {
+          "fieldPath": "declined",
+          "arrayConfig": "CONTAINS"
+        },
+        {
+          "fieldPath": "startDateWithEntropy",
+          "order": "DESCENDING"
+        }
+      ]
+    },
+    {
+      "collectionGroup": "rsvps",
+      "queryScope": "COLLECTION",
+      "fields": [
+        {
+          "fieldPath": "notResponded",
+          "arrayConfig": "CONTAINS"
+        },
+        {
+          "fieldPath": "startDateWithEntropy",
+          "order": "ASCENDING"
+        }
+      ]
+    },
+    {
+      "collectionGroup": "rsvps",
+      "queryScope": "COLLECTION",
+      "fields": [
+        {
+          "fieldPath": "notResponded",
+          "arrayConfig": "CONTAINS"
+        },
+        {
+          "fieldPath": "startDateWithEntropy",
+          "order": "DESCENDING"
+        }
+      ]
+    },
+    {
+      "collectionGroup": "rsvps",
+      "queryScope": "COLLECTION",
+      "fields": [
+        {
+          "fieldPath": "tentative",
+          "arrayConfig": "CONTAINS"
+        },
+        {
+          "fieldPath": "startDateWithEntropy",
+          "order": "ASCENDING"
+        }
+      ]
+    },
+    {
+      "collectionGroup": "rsvps",
+      "queryScope": "COLLECTION",
+      "fields": [
+        {
+          "fieldPath": "tentative",
+          "arrayConfig": "CONTAINS"
+        },
+        {
+          "fieldPath": "startDateWithEntropy",
           "order": "DESCENDING"
         }
       ]

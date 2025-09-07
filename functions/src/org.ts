@@ -5,6 +5,7 @@ import {FieldValue} from "firebase-admin/firestore";
 import {getDownloadURL} from "firebase-admin/storage";
 import {UserRecord} from "firebase-admin/auth";
 import {AuthData} from "firebase-functions/tasks";
+import {onSchedule} from "firebase-functions/scheduler";
 
 import qrcode = require("qrcode-generator");
 import {onMessagePublished} from "firebase-functions/pubsub";
@@ -370,6 +371,7 @@ export const createPost = onCall({secrets: [SMTP2GO_API_KEY]}, async (req) => {
     createdAt: FieldValue.serverTimestamp(),
     rsvpCount: 0,
     updateCount: 0,
+    expired: 0,
   });
   const doc = await firestore.collection("memberLists").doc(postPartialData.orgId).get();
   const memberData = doc.data();
@@ -421,6 +423,7 @@ export const updatePost = onCall(async (req) => {
     await doc.ref.update({
       ...postPartialData,
       updateCount: FieldValue.increment(1),
+      expired: postPartialData.endDate < Date.now() ? 1 : 0,
     });
     const rsvpDocRef = firestore.collection("rsvps").doc(doc.id);
     const rsvpDoc = await rsvpDocRef.get();
@@ -437,6 +440,7 @@ export const updatePost = onCall(async (req) => {
       declined: [],
       tentative: [],
       notResponded: allAttendees,
+      startDateWithEntropy: postPartialData.startDate + Math.random(),
     });
     await sendCreateUpdateDeleteMessage("update", allAttendees, authObj, doc.id, postPartialData.orgId, String(req.data.updateMessage), postPartialData.title, postPartialData.location, postPartialData.startDate, postPartialData.endDate, docData.title, docData.location, docData.startDate, docData.endDate);
   }
@@ -608,21 +612,25 @@ export const updateOrg = onCall(async (req) => {
     return false;
   });
   const {orgId} = await getOrgDetailsFromAuth(authObj);
-  const newData: { [key: string]: unknown } = {};
+  const newProfileMappingData: { [key: string]: string | string[] } = {};
+  const newAllOrgData: { [key: string]: string | string[] } = {};
   if (majors !== undefined) {
-    newData.majors = majors;
+    newProfileMappingData.majors = majors;
   }
   if (tags !== undefined) {
-    newData.tags = tags;
+    newProfileMappingData.tags = tags;
   }
   if (fullName !== undefined) {
-    newData.fullName = fullName;
+    newProfileMappingData.fullName = fullName;
+    newAllOrgData[`${orgId}.fullName`] = fullName;
   }
   if (shortName !== undefined) {
-    newData.shortName = shortName;
+    newProfileMappingData.shortName = shortName;
+    newAllOrgData[`${orgId}.shortName`] = shortName;
   }
   if (bio !== undefined) {
-    newData.bio = bio;
+    newProfileMappingData.bio = bio;
+    newAllOrgData[`${orgId}.bio`] = bio;
   }
   if (createPostNotifs !== undefined) {
     const user = await auth.getUser(authObj.uid);
@@ -633,8 +641,21 @@ export const updateOrg = onCall(async (req) => {
     };
     await auth.setCustomUserClaims(authObj.uid, newClaims);
   }
-  if (Object.keys(newData).length === 0) return;
-  await firestore.collection("profileMappings").doc(orgId).update(newData);
+  if (Object.keys(newProfileMappingData).length === 0) return;
+  const batch = firestore.batch();
+  batch.update(
+    firestore.collection("profileMappings").doc(orgId),
+    newProfileMappingData,
+  );
+  batch.update(
+    firestore.collection("allOrgs").doc("ufl.edu"),
+    newAllOrgData,
+  );
+  batch.update(
+    firestore.collection("allOrgsUpdates").doc("ufl.edu"),
+    {update: Date.now()},
+  );
+  await batch.commit();
 });
 
 export const getNamesForEmails = onCall(async (req) => {
@@ -689,4 +710,10 @@ export const checkin = onRequest({cors: PROJECT_ID === "gathr-v2-test" ? true : 
     createdAt: FieldValue.serverTimestamp(),
   });
   res.send(true);
+});
+
+export const expirePosts = onSchedule("0 */12 * * *", async () => {
+  const snapshot = await firestore.collection("posts").where("expired", "==", 0).where("endDate", "<", Date.now()).get();
+  const promises = snapshot.docs.map(async (doc) => doc.ref.update({expired: 1}));
+  await Promise.all(promises);
 });

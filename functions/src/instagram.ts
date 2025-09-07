@@ -147,7 +147,7 @@ const setProfileMappingsFromTokenAndJoinSelf = async (tok: string, universityDom
       {merge: true}
     ),
     firestore.collection("allOrgsUpdates").doc(getUniversityDomain(authObj)).set({
-      update: new Date().getTime(),
+      update: Date.now(),
     }),
     uploadProfilePic(respJson),
     joinOwnOrg(),
