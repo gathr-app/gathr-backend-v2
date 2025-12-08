@@ -24,9 +24,10 @@ il: number - Number of seconds after the Unix epoch before the last post was mad
 in: boolean - Whether push notifications for new IG post NOT allowed (can be undefined)
 */
 
-const setProfileMappingsFromTokenAndJoinSelf = async (tok: string, universityDomain: string, authObj: AuthData, currentClaims: Record<string, any>) => {
+const setProfileMappingsFromTokenAndJoinSelf = async (authObj: AuthData, currentClaims: Record<string, any>) => {
   if (authObj.token.email === undefined) throw new Error("Undefined email");
-  const profileUrl = `https://graph.instagram.com/v22.0/me?fields=user_id,username,name,profile_picture_url,biography&access_token=${tok}`;
+  const universityDomain = getUniversityDomain(authObj);
+  const profileUrl = `https://graph.instagram.com/v22.0/me?fields=user_id,username,name,profile_picture_url,biography&access_token=${currentClaims.ig}`;
   const resp = await fetch(profileUrl, {method: "GET"});
   const respJson = await resp.json();
   if (!respJson.user_id || !respJson.username) {
@@ -35,15 +36,16 @@ const setProfileMappingsFromTokenAndJoinSelf = async (tok: string, universityDom
   let orgDocRef: FirebaseFirestore.DocumentReference<FirebaseFirestore.DocumentData, FirebaseFirestore.DocumentData>;
   let addOrgClaimPromise;
   let createNonLicensedIgProfileMappingsPromise;
+  let nonLicensedTokenStorePromise: Promise<unknown> = Promise.resolve();
   const currOrgId: string | undefined = currentClaims.o;
   let existingOrgData: Record<string, any> = {};
-  if (currOrgId) {
+  const isLicensed = await checkIsLicensed(authObj);
+  if (currOrgId && isLicensed) {
     orgDocRef = firestore.collection("profileMappings").doc(currOrgId);
     createNonLicensedIgProfileMappingsPromise = Promise.resolve();
     existingOrgData = (await orgDocRef.get()).data() ?? {};
     addOrgClaimPromise = auth.setCustomUserClaims(authObj.uid, currentClaims);
   } else {
-    const isLicensed = await checkIsLicensed(authObj);
     if (isLicensed) {
       throw new Error("This domain is not authorized to provision new accounts or use non-licensed account linkage.");
     }
@@ -74,6 +76,19 @@ const setProfileMappingsFromTokenAndJoinSelf = async (tok: string, universityDom
       ...currentClaims,
       o: orgDocRef.id,
     });
+    nonLicensedTokenStorePromise = (async () => {
+      const collection = firestore.collection("nonLicensedTokenStore");
+      const snapshot = await collection.where("email", "==", authObj.token.email).get();
+      const hasTokenItem = snapshot.docs.some((doc) => doc.data().orgId == orgDocRef.id);
+      if (!hasTokenItem) {
+        await collection.add({
+          email: authObj.token.email,
+          tok: currentClaims.ig,
+          expiresAt: currentClaims.ie,
+          orgId: orgDocRef.id,
+        });
+      }
+    })();
   }
   const uploadProfilePic = async (respJson: any) => {
     const storagePath = `profilePics/${orgDocRef.id}`;
@@ -132,7 +147,7 @@ const setProfileMappingsFromTokenAndJoinSelf = async (tok: string, universityDom
       fullName: newFullName,
       bio: newBio,
       universityDomain: universityDomain,
-      mostRecentAdmin: authObj.token.email, // memberCount, majors, tags need to be defaulted client-side
+      mostRecentAdmin: authObj.token.email,
     }, {merge: true}),
     firestore.collection("memberLists").doc(orgDocRef.id).create({
       memberList: [],
@@ -153,6 +168,7 @@ const setProfileMappingsFromTokenAndJoinSelf = async (tok: string, universityDom
     joinOwnOrg(),
     addOrgClaimPromise,
     createNonLicensedIgProfileMappingsPromise,
+    nonLicensedTokenStorePromise,
   ]);
 };
 
@@ -200,7 +216,7 @@ export const instagramExchangeToken = onCall({secrets: [INSTAGRAM_APP_SECRET]}, 
     ig: tok,
     ie: secondsSince1970() + expiresIn,
   };
-  await setProfileMappingsFromTokenAndJoinSelf(tok, getUniversityDomain(authObj), authObj, updatedClaims);
+  await setProfileMappingsFromTokenAndJoinSelf(authObj, updatedClaims);
   return longLivedData;
 });
 
@@ -303,11 +319,37 @@ const applyToAllUsers = async (userFunc: (auth: Auth, user: UserRecord) => Promi
   }
 };
 
+export const nonLicensedInactiveIgTokenRefresh = onSchedule("0 0 * * *", async () => {
+  const snapshot = await firestore.collection("nonLicensedTokenStore").where("expiresAt", "<", secondsSince1970() + 15 * 24 * 60 * 60).get();
+  for (const doc of snapshot.docs) {
+    const docData = doc.data();
+    const oldTok = docData.tok as string;
+    try {
+      const refreshUrl = "https://graph.instagram.com/refresh_access_token" +
+        "?grant_type=ig_refresh_token" +
+        `&access_token=${oldTok}`;
+      const resp = await fetch(refreshUrl, {method: "GET"});
+      const respJson = await resp.json();
+      const newTok = respJson?.access_token;
+      const expiresIn = respJson?.expires_in;
+      if (newTok === undefined || expiresIn === undefined) {
+        throw new Error(`Invalid IG response: ${JSON.stringify(respJson)}`);
+      }
+      await doc.ref.update({
+        tok: newTok,
+        expiresAt: secondsSince1970() + expiresIn,
+      });
+    } catch (e) {
+      console.warn(`Failed to refresh token for doc ${doc.id}: ${e instanceof Error ? e.message : e}`);
+    }
+  }
+});
+
 export const refreshInstagram = onSchedule("0 0 * * *", async () => {
   await applyToAllUsers(tokenRefreshHelper);
 });
 
-export const remindOrgIfNewPost = onSchedule("0 * * * *", async () => {
+export const remindOrgIfNewPost = onSchedule("0/5 9-19 * * *", async () => {
   await applyToAllUsers(postRemindHelper);
 });
 
@@ -324,7 +366,15 @@ export const unlinkOrganization = onCall(async (req) => {
   delete newClaims.ie;
   delete newClaims.il;
   if (!isLicensed) {
+    const targetOrgId = newClaims.o;
     delete newClaims.o;
+    const snapshot = await firestore.collection("nonLicensedTokenStore").where("email", "==", authObj.token.email).get();
+    for (const doc of snapshot.docs) {
+      const docData = doc.data();
+      if (docData.orgId === targetOrgId) {
+        await doc.ref.delete();
+      }
+    }
   }
   await auth.setCustomUserClaims(authObj.uid, newClaims);
 });

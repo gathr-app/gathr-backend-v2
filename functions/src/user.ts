@@ -203,6 +203,7 @@ export const deleteUser = onCall(async (req) => {
   const [
     memberSnapshot,
     fcmSnapshot,
+    igTokSnapshot,
     rsvpSnapshot1,
     rsvpSnapshot2,
     rsvpSnapshot3,
@@ -210,6 +211,7 @@ export const deleteUser = onCall(async (req) => {
   ] = await Promise.all([
     firestore.collection("memberMappings").where("by", "==", email).get(),
     firestore.collection("fcmTokens").where("user", "==", authObj.uid).get(),
+    firestore.collection("nonLicensedTokenStore").where("email", "==", authObj.token.email).get(),
     firestore.collection("rsvps").where("accepted", "array-contains", email).get(),
     firestore.collection("rsvps").where("declined", "array-contains", email).get(),
     firestore.collection("rsvps").where("tentative", "array-contains", email).get(),
@@ -226,6 +228,9 @@ export const deleteUser = onCall(async (req) => {
     }));
   });
   fcmSnapshot.docs.forEach((doc) => {
+    promises.push(doc.ref.delete({exists: true}));
+  });
+  igTokSnapshot.docs.forEach((doc) => {
     promises.push(doc.ref.delete({exists: true}));
   });
   rsvpSnapshot1.docs.forEach((doc) => {

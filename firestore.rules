@@ -65,6 +65,11 @@ service cloud.firestore {
       allow read: if isSignedIn();
       allow write: if false;
     }
+
+    match /nonLicensedTokenStore/{nonLicensedTokenStoreItem} {
+      allow read: if isSignedIn() && request.auth.token.email == resource.data.email;
+      allow write: if false;
+    }
     
     match /metadata/{metadataItem} {
     	allow read: if true;

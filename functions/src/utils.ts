@@ -55,41 +55,6 @@ export const getOrgDetailsFromAuth = async (authObj: AuthData): Promise<{
   return {orgId};
 };
 
-export const getOrgDetailsFromAuthWithInsta = async (authObj: AuthData): Promise<{
-  orgId: string,
-  igUserId: string | null,
-  igUsername: string | null,
-  igName: string | null,
-}> => {
-  const user = await auth.getUser(authObj.uid);
-  const tok: string | undefined = user.customClaims?.ig;
-  const orgId: string | undefined = user.customClaims?.o;
-  let igUserId: string | null = null;
-  let igUsername: string | null = null;
-  let igName: string | null = null;
-  if (!orgId) {
-    throw new Error("Organization ID not found in user claims");
-  }
-  if (tok) {
-    const igUrl = `https://graph.instagram.com/v22.0/me?fields=user_id,username,name&access_token=${tok}`;
-    const response = await fetch(igUrl, {method: "GET"});
-    const respJson = await response.json();
-    if (respJson.user_id === undefined) {
-      throw new Error("Could not find user ID associated with token");
-    }
-    if (respJson.username === undefined) {
-      throw new Error("Could not find username associated with token");
-    }
-    if (respJson.name === undefined) {
-      throw new Error("Could not find name associated with token");
-    }
-    igUserId = respJson.user_id;
-    igUsername = respJson.username;
-    igName = respJson.name;
-  }
-  return {orgId, igUserId, igUsername, igName};
-};
-
 export const getUniversityDomain = (authObj: AuthData): string => {
   const email = authObj.token.email;
   if (!email) {

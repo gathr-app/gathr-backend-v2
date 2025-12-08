@@ -1,5 +1,5 @@
 import {CallableRequest, HttpsError, onCall, onRequest} from "firebase-functions/https";
-import {assertAllKeys, assertLoggedIn, validateArg, firestore, storage, getOrgDetailsFromAuth, getUniversityDomain, auth, sendPushNotifToMemberList, getUserTimeZone, checkIsLicensed, sendPushMessageWithRetry} from "./utils";
+import {assertAllKeys, assertLoggedIn, validateArg, firestore, storage, getOrgDetailsFromAuth, getUniversityDomain, auth, sendPushNotifToMemberList, getUserTimeZone, checkIsLicensed, sendPushMessageWithRetry, secondsSince1970} from "./utils";
 import {allCategoriesSet, allMajorsSet, allTagsSet, appConstants, PROJECT_ID, SMTP2GO_API_KEY} from "./constants";
 import {FieldValue} from "firebase-admin/firestore";
 import {getDownloadURL} from "firebase-admin/storage";
@@ -93,6 +93,42 @@ export const setLicensedOrgClaimsIfPresent = onCall(async (req) => {
     o: orgData.orgId,
   };
   await auth.setCustomUserClaims(authObj.uid, newClaims);
+});
+
+export const setNonLicensedOrgClaims = onCall(async (req) => {
+  const authObj = assertLoggedIn(req.auth);
+  const universityDomain = getUniversityDomain(authObj);
+  const tok = String(req.data.tok);
+  const igUrl = `https://graph.instagram.com/v22.0/me?fields=user_id,username,name&access_token=${tok}`;
+  const response = await fetch(igUrl, {method: "GET"});
+  const respJson = await response.json();
+  if (respJson.user_id === undefined) {
+    throw new Error("Could not find user ID associated with token");
+  }
+  const igUserId = respJson.user_id as string;
+  const mappingCheckSnapshot = await firestore.collection("nonLicensedIgProfileMappings").where("igUserId", "==", igUserId).get();
+  if (mappingCheckSnapshot.docs.length === 1) {
+    const nonLicensedOrgData = mappingCheckSnapshot.docs[0].data();
+    const orgId: string | undefined = nonLicensedOrgData.orgId;
+    const universityDomainCheck: string | undefined = nonLicensedOrgData.universityDomain;
+    if (!orgId || !universityDomainCheck) {
+      throw new Error("Could not find orgId and universityDomain in mapping");
+    }
+    if (universityDomainCheck !== universityDomain) {
+      throw new Error("This org is associated with another domain");
+    }
+    const user = await auth.getUser(authObj.uid);
+    const existingClaims = user.customClaims ?? {};
+    const newClaims = {
+      ...existingClaims,
+      o: orgId,
+      ig: tok,
+      ie: secondsSince1970() + 15 * 60 * 24 * 24,
+    };
+    await auth.setCustomUserClaims(authObj.uid, newClaims);
+  } else {
+    throw new Error(`Invalid count ${mappingCheckSnapshot.docs.length} received for nonLicensedIgProfileMappings check`);
+  }
 });
 
 export const sendMail = onCall({secrets: [SMTP2GO_API_KEY]}, async (req) => {
@@ -647,14 +683,16 @@ export const updateOrg = onCall(async (req) => {
     firestore.collection("profileMappings").doc(orgId),
     newProfileMappingData,
   );
-  batch.update(
-    firestore.collection("allOrgs").doc("ufl.edu"),
-    newAllOrgData,
-  );
-  batch.update(
-    firestore.collection("allOrgsUpdates").doc("ufl.edu"),
-    {update: Date.now()},
-  );
+  if (Object.keys(newAllOrgData).length > 0) {
+    batch.update(
+      firestore.collection("allOrgs").doc("ufl.edu"),
+      newAllOrgData,
+    );
+    batch.update(
+      firestore.collection("allOrgsUpdates").doc("ufl.edu"),
+      {update: Date.now()},
+    );
+  }
   await batch.commit();
 });
 
@@ -700,7 +738,7 @@ export const checkin = onRequest({cors: PROJECT_ID === "gathr-v2-test" ? true : 
   if (!email.endsWith(`@${formDocData.universityDomain}`)) {
     throw new Error("Invalid university domain");
   }
-  const responseSnapshot = await firestore.collection("attendanceFormResponses").where("email", "==", email).get();
+  const responseSnapshot = await firestore.collection("attendanceFormResponses").where("formId", "==", formId).where("email", "==", email).get();
   if (!responseSnapshot.empty) {
     res.send(false);
     return;
