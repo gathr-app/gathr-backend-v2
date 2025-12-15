@@ -62,7 +62,7 @@ export const getAdminDetailsFromAuth = (authObj: AuthData): {
   if (branchIds === undefined) {
     throw new Error("Branch ID not found in user claims");
   }
-  if (branchIds.length === 0) return { isSuperAdmin: true, branchIds: [] };
+  if (branchIds.length === 0) return {isSuperAdmin: true, branchIds: []};
   return {
     isSuperAdmin: false,
     branchIds: branchIds,
@@ -70,7 +70,7 @@ export const getAdminDetailsFromAuth = (authObj: AuthData): {
 };
 
 export const validateAdminBranchWriteAccess = (authObj: AuthData, targetBranchIds: number[]) => {
-  const { isSuperAdmin, branchIds } = getAdminDetailsFromAuth(authObj);
+  const {isSuperAdmin, branchIds} = getAdminDetailsFromAuth(authObj);
   if (isSuperAdmin) return;
   if (targetBranchIds.length === 0) {
     throw new Error(`User with uid ${authObj.uid} not allowed to access all branches`);
@@ -233,5 +233,5 @@ export const getNameAndEmailForUid = async (uid: string): Promise<{email: string
   } else if (!user.displayName) {
     throw new Error(`Missing display name for uid ${uid}`);
   }
-  return { email: user.email, name: user.displayName };
-}
+  return {email: user.email, name: user.displayName};
+};

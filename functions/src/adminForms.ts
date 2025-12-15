@@ -1,13 +1,13 @@
-import { onCall } from "firebase-functions/https";
-import { assertLoggedIn, firestore, getAdminDetailsFromAuth, getNameAndEmailForUid, getOrgDetailsFromAuth, validateAdminBranchWriteAccess } from "./utils";
-import { FormConfig, FormConfigSchema, RecipientConfigSchema, SubmissionCaseEventSchema } from "./types";
-import { FieldValue } from "firebase-admin/firestore";
-import { z } from "zod";
+import {onCall} from "firebase-functions/https";
+import {assertLoggedIn, firestore, getNameAndEmailForUid, getOrgDetailsFromAuth, validateAdminBranchWriteAccess} from "./utils";
+import {FormConfig, FormConfigSchema, RecipientConfigSchema, SubmissionCaseEventSchema} from "./types";
+import {FieldValue} from "firebase-admin/firestore";
+import {z} from "zod";
+import {PROJECT_ID} from "./constants";
 
-export const createUpdateForm = onCall(async (req) => {
+export const createUpdateForm = onCall({cors: PROJECT_ID === "gathr-v2-test" ? true : "https://getgathr.app"}, async (req) => {
   const authObj = assertLoggedIn(req.auth);
-  const formConfig = FormConfigSchema.parse(req.data.formConfig);
-  const updateFormId = z.string().optional().parse(req.data.updateFormId);
+  const updateFormId = z.string().optional().parse(req.data?.updateFormId);
   const {email, name} = await getNameAndEmailForUid(authObj.uid);
   const userDetails = {
     id: authObj.uid,
@@ -15,7 +15,23 @@ export const createUpdateForm = onCall(async (req) => {
     email: email,
   };
   if (updateFormId === undefined) {
-    validateAdminBranchWriteAccess(authObj, formConfig.settings.recipients.branchIds);
+    const tmpDate = new Date();
+    tmpDate.setHours(24, 0, 0, 0);
+    const formConfig: FormConfig = {
+      title: "New Form",
+      fields: [],
+      settings: {
+        published: false,
+        submissionsOpen: false,
+        recipients: {
+          recipientSelectionType: "none",
+        },
+        deadline: {
+          date: tmpDate,
+          allowLateSubmissions: false,
+        },
+      },
+    };
     const finalFormConfig = {
       ...formConfig,
       createdBy: userDetails,
@@ -23,21 +39,34 @@ export const createUpdateForm = onCall(async (req) => {
       createdAt: FieldValue.serverTimestamp(),
       updatedAt: FieldValue.serverTimestamp(),
     };
-    const formDocRef = await firestore.collection("formConfigs").add(finalFormConfig)
-    return { formId: formDocRef.id };
+    const formDocRef = await firestore.collection("formConfigs").add(finalFormConfig);
+    return {formId: formDocRef.id};
   } else {
+    const formConfig = FormConfigSchema.parse(req.data.formConfig);
     const formDocRef = firestore.collection("formConfigs").doc(updateFormId);
     const formDoc = await formDocRef.get();
     const oldRecipients = RecipientConfigSchema.parse(formDoc.get("settings.recipients"));
-    validateAdminBranchWriteAccess(authObj, oldRecipients.branchIds);
+    if (oldRecipients.recipientSelectionType !== "none") {
+      formConfig.settings.recipients = oldRecipients; // do not allow recipient change once defined
+    }
+    if (formConfig.settings.recipients.recipientSelectionType === "none") {
+      throw new Error("Must specify recipients when updating");
+    } else if (formConfig.settings.recipients.recipientSelectionType === "choose-branches") {
+      validateAdminBranchWriteAccess(authObj, formConfig.settings.recipients.branchIds);
+    } else if (formConfig.settings.recipients.recipientSelectionType === "all-orgs") {
+      validateAdminBranchWriteAccess(authObj, []);
+    } else if (formConfig.settings.recipients.recipientSelectionType === "choose-orgs") {
+      // TODO
+    } else {
+      throw new Error("Invalid recipient selection");
+    }
     const finalFormConfig = {
       ...formConfig,
       updatedBy: userDetails,
       updatedAt: FieldValue.serverTimestamp(),
     };
-    finalFormConfig.settings.recipients = oldRecipients; // do not allow recipient change
     await firestore.collection("formConfigs").doc(updateFormId).update(finalFormConfig);
-    return { formId: updateFormId };
+    return {formId: updateFormId};
   }
 });
 
@@ -57,7 +86,7 @@ export const newCaseEvent = onCall(async (req) => {
     const [orgDoc, formDoc] = await Promise.all([
       firestore.collection("profileMappings").doc(orgId).get(),
       firestore.collection("formConfigs").doc(formId).get(),
-    ])
+    ]);
     formBranchIds = z.array(z.number()).parse(formDoc.get("settings.recipients.branchIds"));
     const formLabels = z.array(z.any()).parse(formDoc.get("fields")).map((f) => f?.label);
     if (formLabels.length !== Object.keys(submissionCaseEvent.responses).length || !formLabels.every((l) => Object.hasOwn(submissionCaseEvent.responses, l))) {

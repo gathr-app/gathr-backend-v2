@@ -1,14 +1,14 @@
-import { z } from "zod";
+import {z} from "zod";
 
 /* =========================================
 COMMON
 ========================================= */
 
-const UserDetailsSchema = z.object({
-  id: z.string(),
-  name: z.string(),
-  email: z.string(),
-});
+// const UserDetailsSchema = z.object({
+//   id: z.string(),
+//   name: z.string(),
+//   email: z.string(),
+// });
 
 /* =========================================
 FORMS
@@ -109,11 +109,22 @@ const FormFieldSchema = z.object({
 
 // recipients + settings
 
-export const RecipientConfigSchema = z.object({
-  branchIds: z.array(z.number()),
-  orgIds: z.array(z.string().max(50)).optional(),
-  positions: z.array(z.string().max(500)).min(1),
-});
+export const RecipientConfigSchema = z.discriminatedUnion("recipientSelectionType", [
+  z.object({
+    recipientSelectionType: z.literal("all-orgs"),
+  }),
+  z.object({
+    recipientSelectionType: z.literal("choose-branches"),
+    branchIds: z.array(z.number()).min(1),
+  }),
+  z.object({
+    recipientSelectionType: z.literal("choose-orgs"),
+    positions: z.array(z.string().max(500)).min(1),
+  }),
+  z.object({
+    recipientSelectionType: z.literal("none"),
+  }),
+]);
 
 const DeadlineConfigSchema = z.object({
   date: z.date(),

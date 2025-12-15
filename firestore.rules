@@ -76,10 +76,8 @@ service cloud.firestore {
         (
           request.auth.token.a is list && (
             request.auth.token.a.size() == 0 ||
-            resource.data.settings.recipients.branchIds is list && (
-              resource.data.settings.recipients.branchIds.size() == 0 ||
-              resource.data.settings.recipients.branchIds.hasAny(request.auth.token.a)
-            )
+            resource.data.settings.recipients.branchIds is list && resource.data.settings.recipients.branchIds.hasAny(request.auth.token.a) ||
+            resource.data.settings.recipients.recipientSelectionType == "none" && resource.data.createdBy.id == request.auth.uid
           )
         ) || (
           request.auth.token.o is string && resource.data.settings.recipients.branchIds is list && (
@@ -102,7 +100,7 @@ service cloud.firestore {
             )
           )
         ) || (
-          request.auth.token.o is string && resource.data.branchIds is list && resource.data.caseId is string and resource.data.caseId.startsWith(request.auth.token.o)
+          request.auth.token.o is string && resource.data.branchIds is list && resource.data.caseId is string && resource.data.caseId.matches('^' + request.auth.token.o)
         )
       );
       allow write: if false;
