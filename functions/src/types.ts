@@ -89,8 +89,8 @@ const ConditionalLogicSchema = z.object({
 
 // date range
 const DateRangeSchema = z.object({
-  from: z.date().optional(),
-  to: z.date().optional(),
+  from: z.coerce.date().optional(),
+  to: z.coerce.date().optional(),
 });
 
 // form field
@@ -108,18 +108,23 @@ const FormFieldSchema = z.object({
 });
 
 // recipients + settings
-
+const RecipientConfigSchemaCommon = z.object({
+  positions: z.array(z.string().max(500)).min(1),
+});
 export const RecipientConfigSchema = z.discriminatedUnion("recipientSelectionType", [
   z.object({
+    ...RecipientConfigSchemaCommon,
     recipientSelectionType: z.literal("all-orgs"),
   }),
   z.object({
+    ...RecipientConfigSchemaCommon,
     recipientSelectionType: z.literal("choose-branches"),
     branchIds: z.array(z.number()).min(1),
   }),
   z.object({
+    ...RecipientConfigSchemaCommon,
     recipientSelectionType: z.literal("choose-orgs"),
-    positions: z.array(z.string().max(500)).min(1),
+    orgIds: z.array(z.string().max(500)).min(1),
   }),
   z.object({
     recipientSelectionType: z.literal("none"),
@@ -127,13 +132,12 @@ export const RecipientConfigSchema = z.discriminatedUnion("recipientSelectionTyp
 ]);
 
 const DeadlineConfigSchema = z.object({
-  date: z.date(),
+  date: z.coerce.date(),
   allowLateSubmissions: z.boolean(),
 });
 
 const FormSettingsSchema = z.object({
   published: z.boolean(),
-  submissionsOpen: z.boolean(),
   recipients: RecipientConfigSchema,
   deadline: DeadlineConfigSchema,
 });
