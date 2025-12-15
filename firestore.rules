@@ -70,6 +70,43 @@ service cloud.firestore {
       allow read: if isSignedIn() && request.auth.token.email == resource.data.email;
       allow write: if false;
     }
+
+    match /formConfigs/{formConfigItem} {
+      allow read: if request.auth != null && (
+        (
+          request.auth.token.a is list && (
+            request.auth.token.a.size() == 0 ||
+            resource.data.settings.recipients.branchIds is list && (
+              resource.data.settings.recipients.branchIds.size() == 0 ||
+              resource.data.settings.recipients.branchIds.hasAny(request.auth.token.a)
+            )
+          )
+        ) || (
+          request.auth.token.o is string && resource.data.settings.recipients.branchIds is list && (
+            resource.data.settings.recipients.branchIds.size() == 0 ||
+            resource.data.settings.recipients.branchIds.hasAny([request.auth.token.o])
+          )
+        )
+      );
+      allow write: if false;
+    }
+
+    match /submissionCaseEvents/{submissionCaseEventItem} {
+      allow read: if request.auth != null && (
+        (
+          request.auth.token.a is list && (
+            request.auth.token.a.size() == 0 ||
+            resource.data.branchIds is list && (
+              resource.data.branchIds.size() == 0 ||
+              resource.data.branchIds.hasAny(request.auth.token.a)
+            )
+          )
+        ) || (
+          request.auth.token.o is string && resource.data.branchIds is list && resource.data.caseId is string and resource.data.caseId.startsWith(request.auth.token.o)
+        )
+      );
+      allow write: if false;
+    }
     
     match /metadata/{metadataItem} {
     	allow read: if true;

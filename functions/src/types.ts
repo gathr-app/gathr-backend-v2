@@ -1,0 +1,175 @@
+import { z } from "zod";
+
+/* =========================================
+COMMON
+========================================= */
+
+const UserDetailsSchema = z.object({
+  id: z.string(),
+  name: z.string(),
+  email: z.string(),
+});
+
+/* =========================================
+FORMS
+========================================= */
+
+// enums
+
+const FieldTypeSchema = z.enum([
+  "short-text",
+  "long-text",
+  "multiple-choice",
+  "checkboxes",
+  "dropdown",
+  "file-upload",
+  "date-time",
+]);
+
+const ActionTypeSchema = z.enum([
+  "show",
+  "hide",
+  "require",
+  "unrequire",
+]);
+
+const FieldConditionTypeSchema = z.enum([
+  "text-equals",
+  "text-contains",
+  "text-not-contains",
+  "text-email",
+  "text-url",
+  "text-regex",
+  "text-max-len",
+  "text-min-len",
+  "num-btw",
+  "float-btw",
+  "num-any",
+  "float-any",
+]);
+
+const LogicalOperatorSchema = z.enum(["AND", "OR"]);
+
+// base sub-schemas
+
+const FieldConditionSchema = z.object({
+  triggerType: FieldConditionTypeSchema,
+  triggerArg1: z.string().max(500).optional(),
+  triggerArg2: z.string().max(500).optional(),
+});
+
+const ValidationRuleSchema = z.object({
+  condition: FieldConditionSchema,
+  errorText: z.string().max(500).optional(),
+});
+
+const FieldOptionSchema = z.object({
+  id: z.string().max(50),
+  label: z.string().max(500),
+});
+
+const ConditionalActionSchema = z.object({
+  id: z.string().max(50),
+  type: ActionTypeSchema,
+  targetBlockId: z.string().max(50),
+});
+
+const ConditionalTriggerSchema = z.object({
+  id: z.string().max(50),
+  fieldId: z.string().max(50),
+  condition: FieldConditionSchema,
+  operator: LogicalOperatorSchema.optional(),
+});
+
+const ConditionalLogicSchema = z.object({
+  id: z.string(),
+  triggers: z.array(ConditionalTriggerSchema),
+  actions: z.array(ConditionalActionSchema),
+});
+
+// date range
+const DateRangeSchema = z.object({
+  from: z.date().optional(),
+  to: z.date().optional(),
+});
+
+// form field
+const FormFieldSchema = z.object({
+  id: z.string().max(50),
+  type: FieldTypeSchema,
+  label: z.string().max(500),
+  description: z.string().max(5000).optional(),
+  required: z.boolean(),
+  options: z.array(FieldOptionSchema).optional(),
+  validation: ValidationRuleSchema.optional(),
+  acceptedExtensions: z.array(z.string().max(10)).optional(),
+  dateRange: DateRangeSchema.optional(),
+  page: z.number(),
+});
+
+// recipients + settings
+
+export const RecipientConfigSchema = z.object({
+  branchIds: z.array(z.number()),
+  orgIds: z.array(z.string().max(50)).optional(),
+  positions: z.array(z.string().max(500)).min(1),
+});
+
+const DeadlineConfigSchema = z.object({
+  date: z.date(),
+  allowLateSubmissions: z.boolean(),
+});
+
+const FormSettingsSchema = z.object({
+  published: z.boolean(),
+  submissionsOpen: z.boolean(),
+  recipients: RecipientConfigSchema,
+  deadline: DeadlineConfigSchema,
+});
+
+// final form config
+export const FormConfigSchema = z.object({
+  title: z.string().max(500),
+  description: z.string().max(5000).optional(),
+  fields: z.array(FormFieldSchema),
+  conditionalLogic: z.array(ConditionalLogicSchema).optional(),
+  settings: FormSettingsSchema,
+});
+
+export type FormConfig = z.infer<typeof FormConfigSchema>;
+
+/* =========================================
+SUBMISSIONS
+========================================= */
+
+const RevisedFieldSchema = z.object({
+  fieldId: z.string().max(50),
+  label: z.string().max(500),
+  before: z.string().max(5000),
+  after: z.string().max(5000),
+});
+
+export const SubmissionCaseEventSchema = z.discriminatedUnion("type", [
+  z.object({
+    type: z.literal("submitted"),
+    responses: z.record(z.string().max(50), z.string().max(5000)),
+  }),
+  z.object({
+    type: z.literal("revised"),
+    revision: z.array(RevisedFieldSchema),
+  }),
+  z.object({
+    type: z.literal("commented"),
+    comment: z.string().max(5000),
+  }),
+  z.object({
+    type: z.literal("custom"),
+    customMessage: z.string(),
+  }),
+  z.object({
+    type: z.enum([
+      "approved",
+      "rejected",
+    ]),
+  }),
+]);

@@ -44,15 +44,42 @@ export const validateArg = (
   }
 };
 
-export const getOrgDetailsFromAuth = async (authObj: AuthData): Promise<{
+export const getOrgDetailsFromAuth = (authObj: AuthData): {
   orgId: string,
-}> => {
-  const user = await auth.getUser(authObj.uid);
-  const orgId: string | undefined = user.customClaims?.o;
+} => {
+  const orgId: string | undefined = authObj.token.o;
   if (!orgId) {
     throw new Error("Organization ID not found in user claims");
   }
   return {orgId};
+};
+
+export const getAdminDetailsFromAuth = (authObj: AuthData): {
+  isSuperAdmin: boolean,
+  branchIds: number[],
+} => {
+  const branchIds: number[] | undefined = authObj.token.a;
+  if (branchIds === undefined) {
+    throw new Error("Branch ID not found in user claims");
+  }
+  if (branchIds.length === 0) return { isSuperAdmin: true, branchIds: [] };
+  return {
+    isSuperAdmin: false,
+    branchIds: branchIds,
+  };
+};
+
+export const validateAdminBranchWriteAccess = (authObj: AuthData, targetBranchIds: number[]) => {
+  const { isSuperAdmin, branchIds } = getAdminDetailsFromAuth(authObj);
+  if (isSuperAdmin) return;
+  if (targetBranchIds.length === 0) {
+    throw new Error(`User with uid ${authObj.uid} not allowed to access all branches`);
+  }
+  for (const id of targetBranchIds) {
+    if (!branchIds.includes(id)) {
+      throw new Error(`User with uid ${authObj.uid} not allowed to access branch ${id}`);
+    }
+  }
 };
 
 export const getUniversityDomain = (authObj: AuthData): string => {
@@ -193,3 +220,18 @@ export const checkIsLicensed = async (authObj: AuthData) => {
     throw new Error("Domain is not authorized");
   }
 };
+
+export const branchIdGenerator = async (): Promise<number> => {
+  const snapshot = await firestore.collection("branches").orderBy("branchId", "desc").limit(1).get();
+  return snapshot.docs?.[0].get("branchId") as number | undefined ?? 0;
+};
+
+export const getNameAndEmailForUid = async (uid: string): Promise<{email: string, name: string}> => {
+  const user = await auth.getUser(uid);
+  if (!user.email) {
+    throw new Error(`Missing email for uid ${uid}`);
+  } else if (!user.displayName) {
+    throw new Error(`Missing display name for uid ${uid}`);
+  }
+  return { email: user.email, name: user.displayName };
+}

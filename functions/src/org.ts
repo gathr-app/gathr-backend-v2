@@ -323,7 +323,7 @@ const createUpdatePostCommon = async (req: CallableRequest): Promise<PostPartial
     if (url.protocol !== "https:") return false;
     return true;
   });
-  const {orgId} = await getOrgDetailsFromAuth(authObj);
+  const {orgId} = getOrgDetailsFromAuth(authObj);
 
   const bucket = storage.bucket();
   const newFileUrlsAfterMoving = mediaFileNames.map(async (mediaFileName) => {
@@ -491,7 +491,7 @@ export const deletePost = onCall(async (req) => {
   assertAllKeys(req.data, ["mediaId"]);
   const mediaId = String(req.data.mediaId);
   validateArg(req.data.updateMessage, "updateMessage", (arg) => String(arg).length <= 500);
-  const {orgId} = await getOrgDetailsFromAuth(authObj);
+  const {orgId} = getOrgDetailsFromAuth(authObj);
   const snapshot = await firestore.collection("posts").where("mediaId", "==", mediaId).get();
   if (snapshot.docs.length !== 1) {
     throw new HttpsError("invalid-argument", `Inconsistent length ${snapshot.docs.length} found`);
@@ -541,7 +541,7 @@ export const deletePost = onCall(async (req) => {
 
 export const sendGenericPushMessage = onCall(async (req) => {
   const authObj = assertLoggedIn(req.auth);
-  const {orgId} = await getOrgDetailsFromAuth(authObj);
+  const {orgId} = getOrgDetailsFromAuth(authObj);
   const message = String(req.data.message);
   const docId = String(req.data.docId);
   validateArg(message, "updateMessage", (arg) => (arg as string).length <= 500);
@@ -596,7 +596,7 @@ export const updatePoints = onCall(async (req) => {
   const authObj = assertLoggedIn(req.auth);
   const points = parseInt(req.data.points);
   validateArg(points, "points", (arg) => !isNaN(arg as number));
-  const {orgId} = await getOrgDetailsFromAuth(authObj);
+  const {orgId} = getOrgDetailsFromAuth(authObj);
   const doc = await firestore.collection("posts").doc(req.data.docId).get();
   if (doc.data()?.orgId !== orgId) {
     throw new HttpsError("permission-denied", "Not allowed to access this post");
@@ -647,7 +647,7 @@ export const updateOrg = onCall(async (req) => {
     if (typeof arg === "string" && arg.length <= 200) return true;
     return false;
   });
-  const {orgId} = await getOrgDetailsFromAuth(authObj);
+  const {orgId} = getOrgDetailsFromAuth(authObj);
   const newProfileMappingData: { [key: string]: string | string[] } = {};
   const newAllOrgData: { [key: string]: string | string[] } = {};
   if (majors !== undefined) {
