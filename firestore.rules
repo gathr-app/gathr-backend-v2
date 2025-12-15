@@ -71,6 +71,11 @@ service cloud.firestore {
       allow write: if false;
     }
 
+    match /branches/{branchItem} {
+      allow read: if isSignedIn() && request.auth.token.a is list && resource.data.adminIds.hasAny([request.auth.uid]);
+      allow write: if false;
+    }
+
     match /formConfigs/{formConfigItem} {
       allow read: if request.auth != null && (
         (

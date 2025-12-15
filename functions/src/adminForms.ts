@@ -48,18 +48,18 @@ export const createUpdateForm = onCall({cors: PROJECT_ID === "gathr-v2-test" ? t
     if (oldRecipients.recipientSelectionType !== "none") {
       formConfig.settings.recipients = oldRecipients; // do not allow recipient change once defined
     }
-    if (formConfig.settings.published) {
-      if (formConfig.settings.recipients.recipientSelectionType === "none") {
-        throw new Error("Must specify recipients when updating");
-      } else if (formConfig.settings.recipients.recipientSelectionType === "choose-branches") {
-        validateAdminBranchWriteAccess(authObj, formConfig.settings.recipients.branchIds);
-      } else if (formConfig.settings.recipients.recipientSelectionType === "all-orgs") {
-        validateAdminBranchWriteAccess(authObj, []);
-      } else if (formConfig.settings.recipients.recipientSelectionType === "choose-orgs") {
-        // TODO
-      } else {
-        throw new Error("Invalid recipient selection");
+    if (formConfig.settings.recipients.recipientSelectionType === "none") {
+      if (formConfig.settings.published) {
+        throw new Error("Must specify recipients when publishing");
       }
+    } else if (formConfig.settings.recipients.recipientSelectionType === "choose-branches") {
+      validateAdminBranchWriteAccess(authObj, formConfig.settings.recipients.branchIds);
+    } else if (formConfig.settings.recipients.recipientSelectionType === "all-orgs") {
+      validateAdminBranchWriteAccess(authObj, []);
+    } else if (formConfig.settings.recipients.recipientSelectionType === "choose-orgs") {
+      // TODO
+    } else {
+      throw new Error("Invalid recipient selection");
     }
     const finalFormConfig = {
       ...formConfig,

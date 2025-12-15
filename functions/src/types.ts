@@ -108,23 +108,20 @@ const FormFieldSchema = z.object({
 });
 
 // recipients + settings
-const RecipientConfigSchemaCommon = z.object({
-  positions: z.array(z.string().max(500)).min(1),
-});
 export const RecipientConfigSchema = z.discriminatedUnion("recipientSelectionType", [
   z.object({
-    ...RecipientConfigSchemaCommon,
     recipientSelectionType: z.literal("all-orgs"),
+    positions: z.array(z.string().max(500)).min(1),
   }),
   z.object({
-    ...RecipientConfigSchemaCommon,
     recipientSelectionType: z.literal("choose-branches"),
     branchIds: z.array(z.number()).min(1),
+    positions: z.array(z.string().max(500)).min(1),
   }),
   z.object({
-    ...RecipientConfigSchemaCommon,
     recipientSelectionType: z.literal("choose-orgs"),
     orgIds: z.array(z.string().max(500)).min(1),
+    positions: z.array(z.string().max(500)).min(1),
   }),
   z.object({
     recipientSelectionType: z.literal("none"),
