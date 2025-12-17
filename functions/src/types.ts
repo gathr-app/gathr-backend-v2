@@ -128,10 +128,16 @@ export const RecipientConfigSchema = z.discriminatedUnion("recipientSelectionTyp
   }),
 ]);
 
-const DeadlineConfigSchema = z.object({
-  date: z.coerce.date(),
-  allowLateSubmissions: z.boolean(),
-});
+const DeadlineConfigSchema = z.discriminatedUnion("hasDeadline", [
+  z.object({
+    hasDeadline: z.literal(true),
+    date: z.coerce.date(),
+    allowLateSubmissions: z.boolean(),
+  }),
+  z.object({
+    hasDeadline: z.literal(false),
+  }),
+]);
 
 const FormSettingsSchema = z.object({
   published: z.boolean(),

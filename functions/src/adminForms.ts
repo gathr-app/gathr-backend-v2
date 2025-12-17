@@ -1,5 +1,5 @@
 import {onCall} from "firebase-functions/https";
-import {assertLoggedIn, firestore, getNameAndEmailForUid, getOrgDetailsFromAuth, validateAdminBranchWriteAccess} from "./utils";
+import {assertLoggedIn, firestore, getNameAndEmailForUid, getOrgDetailsFromAuth, getUniversityDomain, validateAdminBranchWriteAccess} from "./utils";
 import {FormConfig, FormConfigSchema, RecipientConfigSchema, SubmissionCaseEventSchema} from "./types";
 import {FieldValue} from "firebase-admin/firestore";
 import {z} from "zod";
@@ -26,6 +26,7 @@ export const createUpdateForm = onCall({cors: PROJECT_ID === "gathr-v2-test" ? t
           recipientSelectionType: "none",
         },
         deadline: {
+          hasDeadline: true,
           date: tmpDate,
           allowLateSubmissions: false,
         },
@@ -37,6 +38,7 @@ export const createUpdateForm = onCall({cors: PROJECT_ID === "gathr-v2-test" ? t
       updatedBy: userDetails,
       createdAt: FieldValue.serverTimestamp(),
       updatedAt: FieldValue.serverTimestamp(),
+      universityDomain: getUniversityDomain(authObj),
     };
     const formDocRef = await firestore.collection("formConfigs").add(finalFormConfig);
     return {formId: formDocRef.id};
