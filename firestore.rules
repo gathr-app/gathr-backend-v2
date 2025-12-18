@@ -13,6 +13,11 @@ service cloud.firestore {
         : null;
     }
 
+    function isCurrentTerm() {
+      return resource.data.termKey == "__current__" ||
+      request.auth.token.a is list && request.auth.token.a.size() == 0
+    }
+
     match /posts/{postId} {
     	allow read: if isSignedIn();
       allow write: if false;
@@ -83,21 +88,28 @@ service cloud.firestore {
       allow write: if false;
     }
 
+    match /allAdmins/{allAdminItem} {
+      allow read: if resource.id == getUniversityDomain() && request.auth.token.a is list;
+      allow write: if false;
+    }
+
     match /formConfigs/{formConfigItem} {
-      allow read: if resource.data.universityDomain == getUniversityDomain() && (
+      allow get: if resource.data.universityDomain == getUniversityDomain() && isCurrentTerm() && (
         (
           request.auth.token.a is list && (
             request.auth.token.a.size() == 0 ||
-            resource.data.createdBy.id == request.auth.uid
+            resource.data.createdBy.id == request.auth.uid ||
+            resource.data.settings.sharedWith.hasAny([request.auth.uid])
           )
         ) || (
-          request.auth.token.o is string && resource.data.settings.recipients.branchIds is list && (
-            resource.data.settings.recipientSelectionType == "all-orgs" ||
+          request.auth.token.o is string && (
+            resource.data.settings.recipients.recipientSelectionType == "all-orgs" ||
             resource.data.settings.recipients.orgIds.hasAny([request.auth.token.o]) ||
             get(/databases/$(database)/documents/profileMappings/$(request.auth.token.o)).data.branchIds.hasAny(resource.data.settings.recipients.branchIds)
           )
         )
       );
+      allow list: if false;
       allow write: if false;
     }
 

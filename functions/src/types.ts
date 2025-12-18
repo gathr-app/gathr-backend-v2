@@ -89,8 +89,8 @@ const ConditionalLogicSchema = z.object({
 
 // date range
 const DateRangeSchema = z.object({
-  from: z.coerce.date().optional(),
-  to: z.coerce.date().optional(),
+  from: z.number().optional(),
+  to: z.number().optional(),
 });
 
 // form field
@@ -131,7 +131,7 @@ export const RecipientConfigSchema = z.discriminatedUnion("recipientSelectionTyp
 const DeadlineConfigSchema = z.discriminatedUnion("hasDeadline", [
   z.object({
     hasDeadline: z.literal(true),
-    date: z.coerce.date(),
+    date: z.number(),
     allowLateSubmissions: z.boolean(),
   }),
   z.object({
@@ -143,6 +143,7 @@ const FormSettingsSchema = z.object({
   published: z.boolean(),
   recipients: RecipientConfigSchema,
   deadline: DeadlineConfigSchema,
+  sharedWith: z.array(z.email()),
 });
 
 // final form config

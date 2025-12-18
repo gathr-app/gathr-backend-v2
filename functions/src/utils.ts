@@ -3,6 +3,7 @@ import * as admin from "firebase-admin";
 import {BaseMessage} from "firebase-admin/lib/messaging/messaging-api";
 import {TIMEZONE_MAPPINGS} from "./constants";
 import {PubSub} from "@google-cloud/pubsub";
+import {z} from "zod";
 
 export const pubsub = new PubSub();
 export const firestore = admin.firestore();
@@ -219,6 +220,29 @@ export const checkIsLicensed = async (authObj: AuthData) => {
   } else {
     throw new Error("Domain is not authorized");
   }
+};
+
+export const getCurrentTermKey = async (authObj: AuthData) => {
+  const universityDomain = getUniversityDomain(authObj);
+  const doc = await firestore.collection("termKeys").doc(universityDomain).get();
+  const termKey: string | undefined = doc.data()?.termKey;
+  if (termKey === undefined) {
+    throw new Error("Term Key does not exist");
+  }
+  return termKey;
+};
+
+export const getPositionsForOrgOwner = async (authObj: AuthData): Promise<string[]> => {
+  const { orgId } = getOrgDetailsFromAuth(authObj);
+  const snap = await firestore.collection("licensedOrgOwnerMappings").where("orgId", "==", orgId).where("email", "==", authObj.token.email).get();
+  if (snap.docs.length === 0) throw new Error(`Owner mapping missing for user ${authObj.uid} on org ${orgId}`);
+  return snap.docs.map((doc) => doc.data().position as string);
+};
+
+export const getBranchIdsForOrgOwner = async (authObj: AuthData): Promise<number[]> => {
+  const { orgId } = getOrgDetailsFromAuth(authObj);
+  const doc = await firestore.collection("profileMappings").doc(orgId).get();
+  return z.array(z.number()).parse(doc.get("branchIds"));
 };
 
 export const branchIdGenerator = async (): Promise<number> => {
