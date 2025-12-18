@@ -50,8 +50,8 @@ export const createUpdateForm = onCall({cors: PROJECT_ID === "gathr-v2-test" ? t
     const formDocRef = firestore.collection("formConfigs").doc(updateFormId);
     const formDoc = await formDocRef.get();
     const oldRecipients = RecipientConfigSchema.parse(formDoc.get("settings.recipients"));
-    if (oldRecipients.recipientSelectionType !== "none") {
-      formConfig.settings.recipients = oldRecipients; // do not allow recipient change once defined
+    if (oldRecipients.recipientSelectionType !== "none" && formConfig.settings.published) {
+      formConfig.settings.recipients = oldRecipients; // do not allow recipient change once published
     }
     if (formConfig.settings.recipients.recipientSelectionType === "none") {
       if (formConfig.settings.published) {
@@ -96,7 +96,7 @@ export const getAdminForms = onCall(async (req) => {
   const filter = z.enum(["all", "published", "draft"]).parse(req.data.filter);
   const batchSize = z.number().max(30).parse(req.data.batchSize);
   const lastVisible = z.number().nullable().parse(req.data.lastVisible);
-  const { isSuperAdmin } = getAdminDetailsFromAuth(authObj);
+  const {isSuperAdmin} = getAdminDetailsFromAuth(authObj);
   const termKey = await getCurrentTermKey(authObj);
 
   let q: Query = firestore.collection("formConfigs");
@@ -127,13 +127,13 @@ export const getAdminForms = onCall(async (req) => {
 
   return {
     forms,
-    lastVisible: forms.length > 0 ? forms[forms.length - 1].updatedAt : null
+    lastVisible: forms.length > 0 ? forms[forms.length - 1].updatedAt : null,
   };
 });
 
 export const getOrganizationForms = onCall(async (req) => {
   const authObj = assertLoggedIn(req.auth);
-  const { orgId } = getOrgDetailsFromAuth(authObj);
+  const {orgId} = getOrgDetailsFromAuth(authObj);
   const termKey = await getCurrentTermKey(authObj);
 
   const [orgBranchIds, positions] = await Promise.all([

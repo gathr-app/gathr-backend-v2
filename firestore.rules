@@ -13,11 +13,6 @@ service cloud.firestore {
         : null;
     }
 
-    function isCurrentTerm() {
-      return resource.data.termKey == "__current__" ||
-      request.auth.token.a is list && request.auth.token.a.size() == 0
-    }
-
     match /posts/{postId} {
     	allow read: if isSignedIn();
       allow write: if false;
@@ -94,7 +89,10 @@ service cloud.firestore {
     }
 
     match /formConfigs/{formConfigItem} {
-      allow get: if resource.data.universityDomain == getUniversityDomain() && isCurrentTerm() && (
+      allow get: if resource.data.universityDomain == getUniversityDomain() && (
+        get(/databases/$(database)/documents/termKeys/$(request.auth.token.email.split("@")[1])).data.termKey == resource.data.termKey ||
+        request.auth.token.a is list && request.auth.token.a.size() == 0
+      ) && (
         (
           request.auth.token.a is list && (
             request.auth.token.a.size() == 0 ||
