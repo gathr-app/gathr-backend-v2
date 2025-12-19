@@ -1,7 +1,7 @@
 import {onCall} from "firebase-functions/https";
-import {assertLoggedIn, auth, firestore, getAdminDetailsFromAuth, getBranchIdsForOrgOwner, getCurrentTermKey, getNameAndEmailForUid, getOrgDetailsFromAuth, getPositionsForOrgOwner, getUniversityDomain, validateAdminBranchWriteAccess} from "./utils";
+import {assertLoggedIn, auth, firestore, getAdminDetailsFromAuth, getBranchIdsForOrgOwner, getCurrentTermKey, getNameAndEmailForUid, getOrgDetailsFromAuth, getPositionsForOrgOwner, getUniversityDomain, storage, validateAdminBranchWriteAccess} from "./utils";
 import {FormConfig, FormConfigSchema, RecipientConfigSchema, SubmissionCaseEventSchema} from "./types";
-import {FieldValue, Filter, Query} from "firebase-admin/firestore";
+import {Filter, Query} from "firebase-admin/firestore";
 import {z} from "zod";
 import {PROJECT_ID} from "./constants";
 
@@ -162,51 +162,7 @@ export const getOrganizationForms = onCall(async (req) => {
   return forms;
 });
 
-// export const getForm = onCall(async (req) => {
-//   const authObj = assertLoggedIn(req.auth);
-//   const formId = z.string().parse(req.data.formId);
-//   if (Array.isArray(authObj.token.a)) {
-//     const [formDoc, termKey] = await Promise.all([
-//       firestore.collection("formConfigs").doc(formId).get(),
-//       getCurrentTermKey(authObj),
-//     ]);
-//     const formData = formDoc.data() as any;
-//     if (formData === undefined) throw new Error(`Form ID ${formId} does not exist`);
-//     const finalFormData = { formId, ...formData };
-//     const { isSuperAdmin } = getAdminDetailsFromAuth(authObj);
-//     if (getUniversityDomain(authObj) !== finalFormData.universityDomain) throw new Error("Cannot access form in another domain");
-//     if (isSuperAdmin) {
-//       return finalFormData;
-//     }
-//     if (finalFormData.termKey !== termKey) throw new Error("Cannot access form from a different term");
-//     if (!(finalFormData.createdBy.id === authObj || finalFormData.settings.sharedWith.includes(authObj.token.email))) throw new Error(`Admin ${authObj.uid} does not have access to form ${formId}`);
-//   } else {
-//     const [formDoc, termKey, positions] = await Promise.all([
-//       firestore.collection("formConfigs").doc(formId).get(),
-//       getCurrentTermKey(authObj),
-//       getPositionsForOrgOwner(authObj),
-//     ]);
-//     const positionsSet = new Set(positions);
-//     const formData = formDoc.data() as any;
-//     if (formData === undefined) throw new Error(`Form ID ${formId} does not exist`);
-//     const finalFormData = { formId, ...formData };
-//     const { orgId } = getOrgDetailsFromAuth(authObj);
-//     if (getUniversityDomain(authObj) !== finalFormData.universityDomain) throw new Error("Cannot access form in another domain");
-//     if (finalFormData.termKey !== termKey) throw new Error("Cannot access form from a different term");
-//     if (!finalFormData.settings.published) throw new Error("Cannot access unpublished form");
-//     if (!finalFormData.settings.recipients.positions.some((pos: string) => positionsSet.has(pos))) throw new Error("Form not assigned to this position");
-//     if (!(
-//       finalFormData.settings.recipients.recipientSelectionType === "all-orgs" ||
-//       finalFormData.settings.recipients.branchIds
-//     ))
-//   }
-//   return {
-//     formId,
-//     ...formData,
-//   };
-// });
-
-export const newCaseEvent = onCall(async (req) => {
+export const newCaseEventByOrganization = onCall(async (req) => {
   const authObj = assertLoggedIn(req.auth);
   const formId = z.string().parse(req.data.formId);
   const submissionCaseEvent = SubmissionCaseEventSchema.parse(req.data.submissionCaseEvent);
@@ -216,31 +172,72 @@ export const newCaseEvent = onCall(async (req) => {
     name: name,
     email: email,
   };
-  let formBranchIds: number[];
+
+  const {orgId} = getOrgDetailsFromAuth(authObj);
+  const [termKey, orgBranchIds, formDoc] = await Promise.all([
+    getCurrentTermKey(authObj),
+    getBranchIdsForOrgOwner(authObj),
+    firestore.collection("formConfigs").doc(formId).get(),
+  ]);
+  const formBranchIds = z.array(z.number()).optional().parse(formDoc.get("settings.recipients.branchIds"));
+  const formUniversityDomain = z.string().parse(formDoc.get("universityDomain"));
+  const formFields = z.array(z.any()).parse(formDoc.get("fields"));
+  const formTermKey = z.string().parse(formDoc.get("termKey"));
+  const formRecipientSelectionType = z.string().parse(formDoc.get("settings.recipients.recipientSelectionType"));
+  const formOrgIds = z.array(z.string()).optional().parse(formDoc.get("settings.recipients.orgIds"));
+  const formPublished = z.boolean().parse(formDoc.get("settings.published"));
+
+  if (getUniversityDomain(authObj) !== formUniversityDomain) {
+    throw new Error(`User ${authObj.uid} cannot access university domain ${formUniversityDomain}`);
+  }
+  if (termKey !== formTermKey) {
+    throw new Error(`Cannot access term ${formTermKey} with current as ${termKey}`);
+  }
+  const orgBranchIdsSet = new Set(orgBranchIds);
+  if (
+    formRecipientSelectionType !== "all-orgs" &&
+    !formBranchIds?.some((bId) => orgBranchIdsSet.has(bId)) &&
+    !formOrgIds?.includes(orgId)
+  ) {
+    throw new Error(`Form access denied to org Id ${orgId}`);
+  }
+  if (!formPublished) {
+    throw new Error("Cannot access unpublished form");
+  }
+
   if (submissionCaseEvent.type === "submitted") {
-    const {orgId} = getOrgDetailsFromAuth(authObj);
-    const [orgDoc, formDoc] = await Promise.all([
-      firestore.collection("profileMappings").doc(orgId).get(),
-      firestore.collection("formConfigs").doc(formId).get(),
-    ]);
-    formBranchIds = z.array(z.number()).parse(formDoc.get("settings.recipients.branchIds"));
-    const formLabels = z.array(z.any()).parse(formDoc.get("fields")).map((f) => f?.label);
-    if (formLabels.length !== Object.keys(submissionCaseEvent.responses).length || !formLabels.every((l) => Object.hasOwn(submissionCaseEvent.responses, l))) {
-      throw new Error("Invalid responses for form");
+    const requiredFields = formFields.filter((f) => f.required);
+    if (!requiredFields.every((f) => Object.hasOwn(submissionCaseEvent.responses, f.id))) {
+      throw new Error("Missing required responses for form");
     }
-    const orgBranch = z.number().parse(orgDoc.get("branchId"));
-    if (formBranchIds.length !== 0 && !formBranchIds.includes(orgBranch)) {
-      throw new Error("Not allowed to submit this form");
-    }
+    const requiredFieldsSet = new Set(requiredFields);
+    const fileFieldIds = formFields.filter((f) => f.type === "file-upload").map((f) => f.id as string);
+    fileFieldIds.sort((a, b) => a.localeCompare(b));
+    const bucket = storage.bucket();
+    const fileMovePromises = fileFieldIds.map(async (fieldId, i) => {
+      const targetFile = bucket.file(`tempFormFiles/${orgId}/file_${i}`);
+      const [exists] = await targetFile.exists();
+      if (exists) {
+        await targetFile.copy(`formFiles/${formId}/${orgId}/${fieldId}`);
+      } else if (requiredFieldsSet.has(fieldId)) {
+        throw new Error(`Missing required file on ${fieldId} for form Id ${formId} submitted by ${orgId}`);
+      }
+    });
+    await Promise.all(fileMovePromises);
+    await bucket.getFiles({
+      prefix: `tempFormFiles/${orgId}/`,
+    }).then(([files_]) => {
+      const files = files_.filter((f) => !f.name.endsWith("/"));
+      return Promise.all(files.map((f) => f.delete()));
+    });
   } else {
-    const formDoc = await firestore.collection("formConfigs").doc(formId).get();
-    formBranchIds = z.array(z.number()).parse(formDoc.get("settings.recipients.branchIds"));
+    console.log("TODO");
   }
   await firestore.collection("submissionCaseEvents").add({
     ...submissionCaseEvent,
     formId: formId,
-    branchIds: formBranchIds,
-    timestamp: FieldValue.serverTimestamp(),
+    orgId: orgId,
+    timestamp: Date.now(),
     createdBy: userRecord,
   });
 });
