@@ -228,17 +228,48 @@ export const getCurrentTermKey = async (authObj: AuthData) => {
   return z.string().parse(doc.get("termKey"));
 };
 
-export const getPositionsForOrgOwner = async (authObj: AuthData): Promise<string[]> => {
+export const validateOrgOwnerFormAccess = async (authObj: AuthData, formId: string) => {
   const {orgId} = getOrgDetailsFromAuth(authObj);
-  const snap = await firestore.collection("licensedOrgOwnerMappings").where("orgId", "==", orgId).where("email", "==", authObj.token.email).get();
-  if (snap.docs.length === 0) throw new Error(`Owner mapping missing for user ${authObj.uid} on org ${orgId}`);
-  return snap.docs.map((doc) => doc.data().position as string);
-};
+  const [termKey, orgDoc, formDoc, orgOwnerSnap] = await Promise.all([
+    getCurrentTermKey(authObj),
+    firestore.collection("profileMappings").doc(orgId).get(),
+    firestore.collection("formConfigs").doc(formId).get(),
+    firestore.collection("licensedOrgOwnerMappings").where("orgId", "==", orgId).where("email", "==", authObj.token.email).get(),
+  ]);
+  if (orgOwnerSnap.docs.length === 0) throw new Error(`Owner mapping missing for user ${authObj.uid} on org ${orgId}`);
+  
+  const orgPositions = orgOwnerSnap.docs.map((doc) => z.string().parse(doc.get("position")));
+  const orgBranchIds = z.array(z.number()).parse(orgDoc.get("branchIds"));
+  const formUniversityDomain = z.string().parse(formDoc.get("universityDomain"));
+  const formTermKey = z.string().parse(formDoc.get("termKey"));
+  const formRecipientSelectionType = z.string().parse(formDoc.get("settings.recipients.recipientSelectionType"));
+  const formOrgIds = z.array(z.string()).optional().parse(formDoc.get("settings.recipients.orgIds"));
+  const formBranchIds = z.array(z.number()).optional().parse(formDoc.get("settings.recipients.branchIds"));
+  const formPublished = z.boolean().parse(formDoc.get("settings.published"));
+  const formPositions = z.array(z.string()).parse(formDoc.get("settings.recipients.positions"));
 
-export const getBranchIdsForOrgOwner = async (authObj: AuthData): Promise<number[]> => {
-  const {orgId} = getOrgDetailsFromAuth(authObj);
-  const doc = await firestore.collection("profileMappings").doc(orgId).get();
-  return z.array(z.number()).parse(doc.get("branchIds"));
+  if (getUniversityDomain(authObj) !== formUniversityDomain) {
+    throw new Error(`User ${authObj.uid} cannot access university domain ${formUniversityDomain}`);
+  }
+  if (termKey !== formTermKey) {
+    throw new Error(`Cannot access term ${formTermKey} with current as ${termKey}`);
+  }
+  const orgBranchIdsSet = new Set(orgBranchIds);
+  if (
+    formRecipientSelectionType !== "all-orgs" &&
+    !formBranchIds?.some((bId) => orgBranchIdsSet.has(bId)) &&
+    !formOrgIds?.includes(orgId)
+  ) {
+    throw new Error(`Form access denied to org Id ${orgId}`);
+  }
+  if (!formPublished) {
+    throw new Error("Cannot access unpublished form");
+  }
+  const orgPositionsSet = new Set(orgPositions);
+  if (!formPositions.some((pos) => orgPositionsSet.has(pos))) {
+    throw new Error(`Form access denied to org owner ${authObj.uid} due to position mismatch`);
+  }
+  return { orgId, termKey, orgDoc, formDoc, orgOwnerSnap };
 };
 
 export const branchIdGenerator = async (): Promise<number> => {

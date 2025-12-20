@@ -110,23 +110,6 @@ service cloud.firestore {
       allow list: if false;
       allow write: if false;
     }
-
-    match /submissionCaseEvents/{submissionCaseEventItem} {
-      allow read: if request.auth != null && (
-        (
-          request.auth.token.a is list && (
-            request.auth.token.a.size() == 0 ||
-            resource.data.branchIds is list && (
-              resource.data.branchIds.size() == 0 ||
-              resource.data.branchIds.hasAny(request.auth.token.a)
-            )
-          )
-        ) || (
-          request.auth.token.o is string && resource.data.branchIds is list && resource.data.caseId is string && resource.data.caseId.matches('^' + request.auth.token.o)
-        )
-      );
-      allow write: if false;
-    }
     
     match /metadata/{metadataItem} {
     	allow read: if true;

@@ -1,13 +1,15 @@
 import {onCall} from "firebase-functions/https";
-import {assertLoggedIn, auth, firestore, getAdminDetailsFromAuth, getBranchIdsForOrgOwner, getCurrentTermKey, getNameAndEmailForUid, getOrgDetailsFromAuth, getPositionsForOrgOwner, getUniversityDomain, storage, validateAdminBranchWriteAccess} from "./utils";
+import {assertLoggedIn, auth, firestore, getAdminDetailsFromAuth, getCurrentTermKey, getNameAndEmailForUid, getOrgDetailsFromAuth, getUniversityDomain, storage, validateAdminBranchWriteAccess, validateOrgOwnerFormAccess} from "./utils";
 import {FormConfig, FormConfigSchema, RecipientConfigSchema, SubmissionCaseEventSchema} from "./types";
-import {Filter, Query} from "firebase-admin/firestore";
+import {FieldValue, Filter, Query} from "firebase-admin/firestore";
 import {z} from "zod";
-import {PROJECT_ID} from "./constants";
 
-export const createUpdateForm = onCall({cors: PROJECT_ID === "gathr-v2-test" ? true : "https://getgathr.app"}, async (req) => {
+export const createUpdateForm = onCall(async (req) => {
   const authObj = assertLoggedIn(req.auth);
   const updateFormId = z.string().optional().parse(req.data?.updateFormId);
+  const universityDomain = getUniversityDomain(authObj);
+  const {isSuperAdmin, branchIds} = getAdminDetailsFromAuth(authObj);
+  const branchIdsSet = new Set(branchIds);
   const [{email, name}, termKey] = await Promise.all([
     getNameAndEmailForUid(authObj.uid),
     getCurrentTermKey(authObj),
@@ -17,7 +19,6 @@ export const createUpdateForm = onCall({cors: PROJECT_ID === "gathr-v2-test" ? t
     name: name,
     email: email,
   };
-  const universityDomain = getUniversityDomain(authObj);
   if (updateFormId === undefined) {
     const formConfig: FormConfig = {
       title: "New Form",
@@ -50,31 +51,56 @@ export const createUpdateForm = onCall({cors: PROJECT_ID === "gathr-v2-test" ? t
     const formDocRef = firestore.collection("formConfigs").doc(updateFormId);
     const formDoc = await formDocRef.get();
     const oldRecipients = RecipientConfigSchema.parse(formDoc.get("settings.recipients"));
-    if (oldRecipients.recipientSelectionType !== "none" && formConfig.settings.published) {
+    const isExistingFormInInitState = oldRecipients.recipientSelectionType === "none";
+    if (formConfig.settings.published && !isExistingFormInInitState) {
       formConfig.settings.recipients = oldRecipients; // do not allow recipient change once published
     }
-    if (formConfig.settings.recipients.recipientSelectionType === "none") {
-      if (formConfig.settings.published) {
+    const batch = firestore.batch();
+    let caseCreateFilter: (orgId: string, org: any) => boolean;
+    if (formConfig.settings.published) {
+      const allOrgsDoc = await firestore.collection("allOrgs").doc(universityDomain).get();
+      const allOrgsData = allOrgsDoc.data();
+      if (allOrgsData === undefined) throw new Error("All orgs data undefined");
+      if (formConfig.settings.recipients.recipientSelectionType === "none") {
         throw new Error("Must specify recipients when publishing");
-      }
-    } else if (formConfig.settings.recipients.recipientSelectionType === "choose-branches") {
-      validateAdminBranchWriteAccess(authObj, formConfig.settings.recipients.branchIds);
-    } else if (formConfig.settings.recipients.recipientSelectionType === "all-orgs") {
-      validateAdminBranchWriteAccess(authObj, []);
-    } else if (formConfig.settings.recipients.recipientSelectionType === "choose-orgs") {
-      const {isSuperAdmin, branchIds} = getAdminDetailsFromAuth(authObj);
-      if (!isSuperAdmin) {
-        const branchIdsSet = new Set(branchIds);
-        const allOrgDoc = await firestore.collection("allOrgs").doc(universityDomain).get();
-        const allOrgData = allOrgDoc.data();
-        if (allOrgData === undefined) throw new Error("All org data undefined");
-        for (const orgId of formConfig.settings.recipients.orgIds) {
-          const orgBranches = allOrgData[orgId].branchIds as number[];
-          if (!orgBranches.some((bId) => branchIdsSet.has(bId))) throw new Error(`Cannot assign to ${orgId} using access ${branchIds}`);
+      } else if (formConfig.settings.recipients.recipientSelectionType === "choose-branches") {
+        validateAdminBranchWriteAccess(authObj, formConfig.settings.recipients.branchIds);
+        caseCreateFilter = (orgId: string, org: any) => org.branchIds.some((bId: number) => branchIdsSet.has(bId));
+      } else if (formConfig.settings.recipients.recipientSelectionType === "all-orgs") {
+        validateAdminBranchWriteAccess(authObj, []);
+        caseCreateFilter = (orgId: string, org: any) => true;
+      } else if (formConfig.settings.recipients.recipientSelectionType === "choose-orgs") {
+        if (!isSuperAdmin) {
+          for (const orgId of formConfig.settings.recipients.orgIds) {
+            const orgBranches = allOrgsData[orgId].branchIds as number[];
+            if (!orgBranches.some((bId) => branchIdsSet.has(bId))) throw new Error(`Cannot assign to ${orgId} using access ${branchIds}`);
+          }
         }
+        const recipientOrgIdsSet = new Set(formConfig.settings.recipients.orgIds);
+        caseCreateFilter = (orgId: string, org: any) => recipientOrgIdsSet.has(orgId);
+      } else {
+        throw new Error("Invalid recipient selection");
       }
-    } else {
-      throw new Error("Invalid recipient selection");
+      if (isExistingFormInInitState) { // publishing for first time
+        const now = Date.now();
+        Object.entries(allOrgsDoc).forEach(([orgId, orgData]) => {
+          if (caseCreateFilter(orgId, orgData)) {
+            batch.create(
+              firestore.collection("submissionCaseEvents").doc(),
+              {
+                status: "needs-submission",
+                isLatest: true,
+                timestamp: now,
+                formId: updateFormId,
+                orgId: orgId,
+                termKey: termKey,
+                positions: (formConfig.settings.recipients as any).positions,
+                orgFullName: orgData.fullName,
+              }
+            );
+          }
+        });
+      }
     }
     const sharedWithAssertionPromises = formConfig.settings.sharedWith.map(async (sW) => {
       if (sW.split("@")[1] !== universityDomain) throw new Error("Must share with same university domain");
@@ -86,7 +112,8 @@ export const createUpdateForm = onCall({cors: PROJECT_ID === "gathr-v2-test" ? t
       updatedBy: userDetails,
       updatedAt: Date.now(),
     };
-    await firestore.collection("formConfigs").doc(updateFormId).update(finalFormConfig);
+    batch.create(firestore.collection("formConfigs").doc(updateFormId), finalFormConfig);
+    await batch.commit();
     return {formId: updateFormId};
   }
 });
@@ -110,7 +137,7 @@ export const getAdminForms = onCall(async (req) => {
   if (!isSuperAdmin) {
     q = q.where(Filter.or(
       Filter.where("createdBy.id", "==", authObj.uid),
-      Filter.where("settings.sharedWith", "array-contains", authObj.uid),
+      Filter.where("settings.sharedWith", "array-contains", authObj.token.email),
     ));
   }
   q = q.orderBy("updatedAt", "desc");
@@ -127,39 +154,81 @@ export const getAdminForms = onCall(async (req) => {
 
   return {
     forms,
-    lastVisible: forms.length > 0 ? forms[forms.length - 1].updatedAt : null,
+    lastVisible: forms.length === batchSize ? forms[forms.length - 1].updatedAt : null,
   };
 });
 
-export const getOrganizationForms = onCall(async (req) => {
+export const getAdminSubmissionCaseEventsPerForm = onCall(async (req) => {
   const authObj = assertLoggedIn(req.auth);
-  const {orgId} = getOrgDetailsFromAuth(authObj);
-  const termKey = await getCurrentTermKey(authObj);
-
-  const [orgBranchIds, positions] = await Promise.all([
-    getBranchIdsForOrgOwner(authObj),
-    getPositionsForOrgOwner(authObj),
+  const filter = z.enum(["all", "needs-submission", "needs-review", "needs-clarification", "closed-approved", "closed-denied"]).parse(req.data.filter);
+  const formId = z.string().parse(req.data.formId);
+  const batchSize = z.number().max(30).parse(req.data.batchSize);
+  const lastVisible = z.number().nullable().parse(req.data.lastVisible);
+  const {isSuperAdmin} = getAdminDetailsFromAuth(authObj);
+  const [termKey, formDoc] = await Promise.all([
+    getCurrentTermKey(authObj),
+    firestore.collection("formConfigs").doc(formId).get(),
   ]);
-  const positionsSet = new Set(positions);
+  const formCreatedByUid = z.string().parse(formDoc.get("createdBy.id"));
+  const formSharedWith = z.array(z.string()).parse(formDoc.get("settings.sharedWith"));
+  const formTermKey = z.string().parse(formDoc.get("termKey"));
+  const formUniversityDomain = z.string().parse(formDoc.get("universityDomain"));
 
-  const q = firestore.collection("formConfigs")
-    .where("universityDomain", "==", getUniversityDomain(authObj))
-    .where("termKey", "==", termKey)
-    .where("settings.published", "==", true)
-    .where(Filter.or(
-      Filter.where("settings.recipients.recipientSelectionType", "==", "all-orgs"),
-      Filter.where("settings.recipients.orgIds", "array-contains", orgId),
-      Filter.where("settings.recipients.branchIds", "array-contains-any", orgBranchIds)
-    ));
+  if (getUniversityDomain(authObj) !== formUniversityDomain) {
+    throw new Error(`User ${authObj.uid} cannot access university domain ${formUniversityDomain}`);
+  }
+  if (!isSuperAdmin) {
+    if (authObj.uid !== formCreatedByUid && !formSharedWith.includes(authObj.token.email!)) {
+      throw new Error(`User ${authObj.uid} cannot access form ${formId}`);
+    }
+    if (termKey !== formTermKey) {
+      throw new Error(`Cannot access term ${formTermKey} with current as ${termKey}`);
+    }
+  }
+
+  let q: Query = firestore.collection("submissionCaseEvents");
+  q = q.where("formId", "==", formId);
+  q = q.where("isSubmission", "==", true);
+  if (filter !== "all") {
+    q = q.where("status", "==", filter);
+  }
+  q = q.orderBy("updatedAt", "desc");
+  q = q.limit(batchSize);
+  if (lastVisible) {
+    q = q.startAfter(lastVisible);
+  }
 
   const querySnapshot = await q.get();
-  const forms = querySnapshot.docs.map((doc) => ({
+  const cases = querySnapshot.docs.map((doc) => doc.data());
+
+  return {
+    cases,
+    lastVisible: cases.length === batchSize ? cases[cases.length - 1].updatedAt : null,
+  };
+});
+
+export const getOrganizationLatestCases = onCall(async (req) => {
+  const authObj = assertLoggedIn(req.auth);
+  const {orgId} = getOrgDetailsFromAuth(authObj);
+  const [orgOwnerSnap, termKey] = await Promise.all([
+    firestore.collection("licensedOrgOwnerMappings").where("orgId", "==", orgId).where("email", "==", authObj.token.email).get(),
+    getCurrentTermKey(authObj),
+  ]);
+  if (orgOwnerSnap.docs.length === 0) throw new Error(`Owner mapping missing for user ${authObj.uid} on org ${orgId}`);
+  const orgPositions = orgOwnerSnap.docs.map((doc) => z.string().parse(doc.get("position")));
+
+  const querySnapshot = await firestore.collection("submissionCaseEvents")
+    .where("termKey", "==", termKey)
+    .where("orgId", "==", orgId)
+    .where("isLatest", "==", true)
+    .where("positions", "array-contains-any", orgPositions)
+    .get();
+
+  const cases = querySnapshot.docs.map((doc) => ({
     id: doc.id,
     ...doc.data() as any,
-  })).filter((item) =>
-    item.settings.recipients.positions.some((pos: string) => positionsSet.has(pos))
-  );
-  return forms;
+  }));
+  return cases;
 });
 
 export const newCaseEventByOrganization = onCall(async (req) => {
@@ -173,48 +242,30 @@ export const newCaseEventByOrganization = onCall(async (req) => {
     email: email,
   };
 
-  const {orgId} = getOrgDetailsFromAuth(authObj);
-  const [termKey, orgBranchIds, formDoc] = await Promise.all([
-    getCurrentTermKey(authObj),
-    getBranchIdsForOrgOwner(authObj),
-    firestore.collection("formConfigs").doc(formId).get(),
-  ]);
-  const formBranchIds = z.array(z.number()).optional().parse(formDoc.get("settings.recipients.branchIds"));
-  const formUniversityDomain = z.string().parse(formDoc.get("universityDomain"));
+  const { orgId, formDoc } = await validateOrgOwnerFormAccess(authObj, formId);
   const formFields = z.array(z.any()).parse(formDoc.get("fields"));
-  const formTermKey = z.string().parse(formDoc.get("termKey"));
-  const formRecipientSelectionType = z.string().parse(formDoc.get("settings.recipients.recipientSelectionType"));
-  const formOrgIds = z.array(z.string()).optional().parse(formDoc.get("settings.recipients.orgIds"));
-  const formPublished = z.boolean().parse(formDoc.get("settings.published"));
-
-  if (getUniversityDomain(authObj) !== formUniversityDomain) {
-    throw new Error(`User ${authObj.uid} cannot access university domain ${formUniversityDomain}`);
-  }
-  if (termKey !== formTermKey) {
-    throw new Error(`Cannot access term ${formTermKey} with current as ${termKey}`);
-  }
-  const orgBranchIdsSet = new Set(orgBranchIds);
-  if (
-    formRecipientSelectionType !== "all-orgs" &&
-    !formBranchIds?.some((bId) => orgBranchIdsSet.has(bId)) &&
-    !formOrgIds?.includes(orgId)
-  ) {
-    throw new Error(`Form access denied to org Id ${orgId}`);
-  }
-  if (!formPublished) {
-    throw new Error("Cannot access unpublished form");
-  }
-
-  if (submissionCaseEvent.type === "submitted") {
+  if (submissionCaseEvent.type === "needs-review") {
     const requiredFields = formFields.filter((f) => f.required);
     if (!requiredFields.every((f) => Object.hasOwn(submissionCaseEvent.responses, f.id))) {
       throw new Error("Missing required responses for form");
+    }
+    const submissionCaseSnap = await firestore.collection("submissionCaseEvents")
+      .where("orgId", "==", orgId)
+      .where("formId", "==", formId)
+      .where("isLatest", "==", true)
+      .get();
+    if (submissionCaseSnap.docs.length !== 1) {
+      throw new Error(`Expected exactly one latest submission case for org ${orgId} and form ${formId}, found ${submissionCaseSnap.docs.length}`);
+    }
+    const latestStatus = submissionCaseSnap.docs[0].get("status");
+    if (latestStatus !== "needs-submission") {
+      throw new Error(`Cannot submit new submission when latest status is ${latestStatus}`);
     }
     const requiredFieldsSet = new Set(requiredFields);
     const fileFieldIds = formFields.filter((f) => f.type === "file-upload").map((f) => f.id as string);
     fileFieldIds.sort((a, b) => a.localeCompare(b));
     const bucket = storage.bucket();
-    const fileMovePromises = fileFieldIds.map(async (fieldId, i) => {
+    const fileCopyPromises = fileFieldIds.map(async (fieldId, i) => {
       const targetFile = bucket.file(`tempFormFiles/${orgId}/file_${i}`);
       const [exists] = await targetFile.exists();
       if (exists) {
@@ -223,13 +274,35 @@ export const newCaseEventByOrganization = onCall(async (req) => {
         throw new Error(`Missing required file on ${fieldId} for form Id ${formId} submitted by ${orgId}`);
       }
     });
-    await Promise.all(fileMovePromises);
-    await bucket.getFiles({
+    await Promise.all(fileCopyPromises);
+    const cleanupFilesPromise = bucket.getFiles({
       prefix: `tempFormFiles/${orgId}/`,
     }).then(([files_]) => {
       const files = files_.filter((f) => !f.name.endsWith("/"));
       return Promise.all(files.map((f) => f.delete()));
     });
+    const batch = firestore.batch();
+    const now = Date.now();
+    batch.update(
+      submissionCaseSnap.docs[0].ref,
+      {isLatest: false},
+    );
+    const newCaseData = {...submissionCaseSnap.docs[0].data()};
+    batch.create(
+      firestore.collection("submissionCaseEvents").doc(),
+      {
+        ...newCaseData,
+        status: "needs-review",
+        isLatest: true,
+        isSubmission: true,
+        isResubmission: false,
+        timestamp: now,
+      },
+    );
+    await Promise.all([
+      cleanupFilesPromise,
+      batch.commit(),
+    ]);
   } else {
     console.log("TODO");
   }

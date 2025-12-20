@@ -161,34 +161,24 @@ export type FormConfig = z.infer<typeof FormConfigSchema>;
 SUBMISSIONS
 ========================================= */
 
-const RevisedFieldSchema = z.object({
-  fieldId: z.string().max(50),
-  label: z.string().max(500),
-  before: z.string().max(5000),
-  after: z.string().max(5000),
-});
-
 export const SubmissionCaseEventSchema = z.discriminatedUnion("type", [
   z.object({
-    type: z.literal("submitted"),
+    type: z.literal("needs-submission"),
+  }),
+  z.object({
+    type: z.literal("needs-review"),
     responses: z.record(z.string().max(50), z.string().max(5000)),
   }),
   z.object({
-    type: z.literal("revised"),
-    revision: z.array(RevisedFieldSchema),
-  }),
-  z.object({
-    type: z.literal("commented"),
-    comment: z.string().max(5000),
+    type: z.enum([
+      "needs-clarification",
+      "closed-approved",
+      "closed-denied",
+    ]),
+    comment: z.string().max(5000).optional(),
   }),
   z.object({
     type: z.literal("custom"),
     customMessage: z.string(),
-  }),
-  z.object({
-    type: z.enum([
-      "approved",
-      "rejected",
-    ]),
   }),
 ]);
