@@ -70,19 +70,6 @@ export const getAdminDetailsFromAuth = (authObj: AuthData): {
   };
 };
 
-export const validateAdminBranchWriteAccess = (authObj: AuthData, targetBranchIds: number[]) => {
-  const {isSuperAdmin, branchIds} = getAdminDetailsFromAuth(authObj);
-  if (isSuperAdmin) return;
-  if (targetBranchIds.length === 0) {
-    throw new Error(`User with uid ${authObj.uid} not allowed to access all branches`);
-  }
-  for (const id of targetBranchIds) {
-    if (!branchIds.includes(id)) {
-      throw new Error(`User with uid ${authObj.uid} not allowed to access branch ${id}`);
-    }
-  }
-};
-
 export const getUniversityDomain = (authObj: AuthData): string => {
   const email = authObj.token.email;
   if (!email) {
@@ -271,6 +258,31 @@ export const validateOrgOwnerFormAccess = async (authObj: AuthData, formId: stri
   }
   return { orgId, termKey, orgDoc, formDoc, orgOwnerSnap };
 };
+
+export const validateAdminFormAccess = async (authObj: AuthData, formId: string) => {
+  const {isSuperAdmin, branchIds} = getAdminDetailsFromAuth(authObj);
+  const [termKey, formDoc] = await Promise.all([
+    getCurrentTermKey(authObj),
+    firestore.collection("formConfigs").doc(formId).get(),
+  ]);
+  const formCreatedByUid = z.string().parse(formDoc.get("createdBy.id"));
+  const formSharedWith = z.array(z.string()).parse(formDoc.get("settings.sharedWith"));
+  const formTermKey = z.string().parse(formDoc.get("termKey"));
+  const formUniversityDomain = z.string().parse(formDoc.get("universityDomain"));
+
+  if (getUniversityDomain(authObj) !== formUniversityDomain) {
+    throw new Error(`User ${authObj.uid} cannot access university domain ${formUniversityDomain}`);
+  }
+  if (!isSuperAdmin) {
+    if (authObj.uid !== formCreatedByUid && !formSharedWith.includes(authObj.token.email!)) {
+      throw new Error(`User ${authObj.uid} cannot access form ${formId}`);
+    }
+    if (termKey !== formTermKey) {
+      throw new Error(`Cannot access term ${formTermKey} with current as ${termKey}`);
+    }
+  }
+  return {isSuperAdmin, branchIds, termKey, formDoc};
+}
 
 export const branchIdGenerator = async (): Promise<number> => {
   const snapshot = await firestore.collection("branches").orderBy("branchId", "desc").limit(1).get();

@@ -1,7 +1,7 @@
 import {onCall} from "firebase-functions/https";
-import {assertLoggedIn, auth, firestore, getAdminDetailsFromAuth, getCurrentTermKey, getNameAndEmailForUid, getOrgDetailsFromAuth, getUniversityDomain, storage, validateAdminBranchWriteAccess, validateOrgOwnerFormAccess} from "./utils";
+import {assertLoggedIn, auth, firestore, getAdminDetailsFromAuth, getCurrentTermKey, getNameAndEmailForUid, getOrgDetailsFromAuth, getUniversityDomain, storage, validateAdminFormAccess, validateOrgOwnerFormAccess} from "./utils";
 import {FormConfig, FormConfigSchema, RecipientConfigSchema, SubmissionCaseEventSchema} from "./types";
-import {FieldValue, Filter, Query} from "firebase-admin/firestore";
+import {Filter, Query} from "firebase-admin/firestore";
 import {z} from "zod";
 
 export const createUpdateForm = onCall(async (req) => {
@@ -64,10 +64,14 @@ export const createUpdateForm = onCall(async (req) => {
       if (formConfig.settings.recipients.recipientSelectionType === "none") {
         throw new Error("Must specify recipients when publishing");
       } else if (formConfig.settings.recipients.recipientSelectionType === "choose-branches") {
-        validateAdminBranchWriteAccess(authObj, formConfig.settings.recipients.branchIds);
+        for (const id of formConfig.settings.recipients.branchIds) {
+          if (!branchIds.includes(id)) {
+            throw new Error(`User with uid ${authObj.uid} not allowed to access branch ${id}`);
+          }
+        }
         caseCreateFilter = (orgId: string, org: any) => org.branchIds.some((bId: number) => branchIdsSet.has(bId));
       } else if (formConfig.settings.recipients.recipientSelectionType === "all-orgs") {
-        validateAdminBranchWriteAccess(authObj, []);
+        if (!isSuperAdmin) throw new Error("Only super admins can send to all orgs");
         caseCreateFilter = (orgId: string, org: any) => true;
       } else if (formConfig.settings.recipients.recipientSelectionType === "choose-orgs") {
         if (!isSuperAdmin) {
@@ -118,6 +122,25 @@ export const createUpdateForm = onCall(async (req) => {
   }
 });
 
+export const getForm = onCall(async (req) => {
+  const authObj = assertLoggedIn(req.auth);
+  const formId = z.string().parse(req.data.formId);
+  let formDoc;
+  if (authObj.token.a) {
+    ({formDoc} = await validateAdminFormAccess(authObj, formId));
+  } else if (authObj.token.o) {
+    ({formDoc} = await validateOrgOwnerFormAccess(authObj, formId));
+  } else {
+    throw new Error("Invalid auth token for getting form");
+  }
+  if (!formDoc.exists) throw new Error(`Form with id ${formId} does not exist`);
+  const formData = formDoc.data();
+  return {
+    id: formDoc.id,
+    ...formData as any,
+  };
+});
+
 export const getAdminForms = onCall(async (req) => {
   const authObj = assertLoggedIn(req.auth);
   const filter = z.enum(["all", "published", "draft"]).parse(req.data.filter);
@@ -164,27 +187,8 @@ export const getAdminSubmissionCaseEventsPerForm = onCall(async (req) => {
   const formId = z.string().parse(req.data.formId);
   const batchSize = z.number().max(30).parse(req.data.batchSize);
   const lastVisible = z.number().nullable().parse(req.data.lastVisible);
-  const {isSuperAdmin} = getAdminDetailsFromAuth(authObj);
-  const [termKey, formDoc] = await Promise.all([
-    getCurrentTermKey(authObj),
-    firestore.collection("formConfigs").doc(formId).get(),
-  ]);
-  const formCreatedByUid = z.string().parse(formDoc.get("createdBy.id"));
-  const formSharedWith = z.array(z.string()).parse(formDoc.get("settings.sharedWith"));
-  const formTermKey = z.string().parse(formDoc.get("termKey"));
-  const formUniversityDomain = z.string().parse(formDoc.get("universityDomain"));
-
-  if (getUniversityDomain(authObj) !== formUniversityDomain) {
-    throw new Error(`User ${authObj.uid} cannot access university domain ${formUniversityDomain}`);
-  }
-  if (!isSuperAdmin) {
-    if (authObj.uid !== formCreatedByUid && !formSharedWith.includes(authObj.token.email!)) {
-      throw new Error(`User ${authObj.uid} cannot access form ${formId}`);
-    }
-    if (termKey !== formTermKey) {
-      throw new Error(`Cannot access term ${formTermKey} with current as ${termKey}`);
-    }
-  }
+  
+  await validateAdminFormAccess(authObj, formId);
 
   let q: Query = firestore.collection("submissionCaseEvents");
   q = q.where("formId", "==", formId);
