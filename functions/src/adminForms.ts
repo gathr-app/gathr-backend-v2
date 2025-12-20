@@ -192,7 +192,7 @@ export const getAdminSubmissionCaseEventsPerForm = onCall(async (req) => {
 
   let q: Query = firestore.collection("submissionCaseEvents");
   q = q.where("formId", "==", formId);
-  q = q.where("isSubmission", "==", true);
+  q = q.where("isLatest", "==", true);
   if (filter !== "all") {
     q = q.where("status", "==", filter);
   }
@@ -298,7 +298,6 @@ export const newCaseEventByOrganization = onCall(async (req) => {
         ...newCaseData,
         status: "needs-review",
         isLatest: true,
-        isSubmission: true,
         isResubmission: false,
         timestamp: now,
       },
