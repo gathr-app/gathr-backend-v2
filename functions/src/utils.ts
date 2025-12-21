@@ -224,7 +224,7 @@ export const validateOrgOwnerFormAccess = async (authObj: AuthData, formId: stri
     firestore.collection("licensedOrgOwnerMappings").where("orgId", "==", orgId).where("email", "==", authObj.token.email).get(),
   ]);
   if (orgOwnerSnap.docs.length === 0) throw new Error(`Owner mapping missing for user ${authObj.uid} on org ${orgId}`);
-  
+
   const orgPositions = orgOwnerSnap.docs.map((doc) => z.string().parse(doc.get("position")));
   const orgBranchIds = z.array(z.number()).parse(orgDoc.get("branchIds"));
   const formUniversityDomain = z.string().parse(formDoc.get("universityDomain"));
@@ -256,7 +256,7 @@ export const validateOrgOwnerFormAccess = async (authObj: AuthData, formId: stri
   if (!formPositions.some((pos) => orgPositionsSet.has(pos))) {
     throw new Error(`Form access denied to org owner ${authObj.uid} due to position mismatch`);
   }
-  return { orgId, termKey, orgDoc, formDoc, orgOwnerSnap };
+  return {orgId, termKey, orgDoc, formDoc, orgOwnerSnap};
 };
 
 export const validateAdminFormAccess = async (authObj: AuthData, formId: string) => {
@@ -282,7 +282,7 @@ export const validateAdminFormAccess = async (authObj: AuthData, formId: string)
     }
   }
   return {isSuperAdmin, branchIds, termKey, formDoc};
-}
+};
 
 export const branchIdGenerator = async (): Promise<number> => {
   const snapshot = await firestore.collection("branches").orderBy("branchId", "desc").limit(1).get();

@@ -28,9 +28,9 @@ service firebase.storage {
         (filename.matches("^(image|thumb_video)_([0-9]|1[0-9]|20)$") && request.resource.size < 8 * 1024 * 1024)
       );
     }
-    match /tempFormFiles/{orgId}/{filename} {
+    match /tempFormFiles/{userId}/{filename} {
       allow read: if false;
-      allow write: if isSignedIn() && request.auth.token.o == orgId && (
+      allow write: if isSignedIn() && request.auth.uid == userId && (
         filename.matches("^(file)_([0-9]|1[0-9]|2[0-9]|30)$") && request.resource.size < 60 * 1024 * 1024
       );
     }

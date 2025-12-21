@@ -43,6 +43,7 @@ export const createUpdateForm = onCall(async (req) => {
       updatedAt: now,
       universityDomain: universityDomain,
       termKey: termKey,
+      isInit: true,
     };
     const formDocRef = await firestore.collection("formConfigs").add(finalFormConfig);
     return {formId: formDocRef.id};
@@ -51,12 +52,12 @@ export const createUpdateForm = onCall(async (req) => {
     const formDocRef = firestore.collection("formConfigs").doc(updateFormId);
     const formDoc = await formDocRef.get();
     const oldRecipients = RecipientConfigSchema.parse(formDoc.get("settings.recipients"));
-    const isExistingFormInInitState = oldRecipients.recipientSelectionType === "none";
-    if (formConfig.settings.published && !isExistingFormInInitState) {
+    const oldIsInit = z.boolean().parse(formDoc.get("isInit"));
+    if (!oldIsInit) {
       formConfig.settings.recipients = oldRecipients; // do not allow recipient change once published
     }
     const batch = firestore.batch();
-    let caseCreateFilter: (orgId: string, org: any) => boolean;
+    let caseCreateFilter: ({orgId, orgData}: { orgId?: string; orgData?: any }) => boolean;
     if (formConfig.settings.published) {
       const allOrgsDoc = await firestore.collection("allOrgs").doc(universityDomain).get();
       const allOrgsData = allOrgsDoc.data();
@@ -69,10 +70,10 @@ export const createUpdateForm = onCall(async (req) => {
             throw new Error(`User with uid ${authObj.uid} not allowed to access branch ${id}`);
           }
         }
-        caseCreateFilter = (orgId: string, org: any) => org.branchIds.some((bId: number) => branchIdsSet.has(bId));
+        caseCreateFilter = ({orgData}) => orgData.branchIds.some((bId: number) => branchIdsSet.has(bId));
       } else if (formConfig.settings.recipients.recipientSelectionType === "all-orgs") {
         if (!isSuperAdmin) throw new Error("Only super admins can send to all orgs");
-        caseCreateFilter = (orgId: string, org: any) => true;
+        caseCreateFilter = () => true;
       } else if (formConfig.settings.recipients.recipientSelectionType === "choose-orgs") {
         if (!isSuperAdmin) {
           for (const orgId of formConfig.settings.recipients.orgIds) {
@@ -81,14 +82,14 @@ export const createUpdateForm = onCall(async (req) => {
           }
         }
         const recipientOrgIdsSet = new Set(formConfig.settings.recipients.orgIds);
-        caseCreateFilter = (orgId: string, org: any) => recipientOrgIdsSet.has(orgId);
+        caseCreateFilter = ({orgId}) => recipientOrgIdsSet.has(orgId!);
       } else {
-        throw new Error("Invalid recipient selection");
+        throw new Error("Invalid recipient selection type");
       }
-      if (isExistingFormInInitState) { // publishing for first time
+      if (oldIsInit) { // publishing for first time
         const now = Date.now();
-        Object.entries(allOrgsDoc).forEach(([orgId, orgData]) => {
-          if (caseCreateFilter(orgId, orgData)) {
+        Object.entries(allOrgsData).forEach(([orgId, orgData]) => {
+          if (caseCreateFilter({orgId, orgData})) {
             batch.create(
               firestore.collection("submissionCaseEvents").doc(),
               {
@@ -115,8 +116,9 @@ export const createUpdateForm = onCall(async (req) => {
       ...formConfig,
       updatedBy: userDetails,
       updatedAt: Date.now(),
+      isInit: oldIsInit && !formConfig.settings.published,
     };
-    batch.create(firestore.collection("formConfigs").doc(updateFormId), finalFormConfig);
+    batch.update(firestore.collection("formConfigs").doc(updateFormId), finalFormConfig);
     await batch.commit();
     return {formId: updateFormId};
   }
@@ -182,32 +184,54 @@ export const getAdminForms = onCall(async (req) => {
 });
 
 export const getAdminSubmissionCaseEventsPerForm = onCall(async (req) => {
+  type Filter = "all" | "awaiting-response" | "awaiting-review" | "approved" | "denied";
   const authObj = assertLoggedIn(req.auth);
-  const filter = z.enum(["all", "needs-submission", "needs-review", "needs-clarification", "closed-approved", "closed-denied"]).parse(req.data.filter);
+  const allFilters = ["all", "awaiting-response", "awaiting-review", "approved", "denied"] as Filter[];
+  const filter = z.enum(allFilters).parse(req.data.filter);
   const formId = z.string().parse(req.data.formId);
   const batchSize = z.number().max(30).parse(req.data.batchSize);
-  const lastVisible = z.number().nullable().parse(req.data.lastVisible);
-  
+  const lastVisible = z.tuple([z.number(), z.string()]).nullable().parse(req.data.lastVisible);
+  const fetchMetrics = z.boolean().parse(req.data.fetchMetrics);
+
   await validateAdminFormAccess(authObj, formId);
 
-  let q: Query = firestore.collection("submissionCaseEvents");
-  q = q.where("formId", "==", formId);
-  q = q.where("isLatest", "==", true);
-  if (filter !== "all") {
-    q = q.where("status", "==", filter);
-  }
-  q = q.orderBy("updatedAt", "desc");
+  const applyFilterToQuery = (query: Query, filter: Filter) => {
+    if (filter === "all") return query;
+    if (filter === "awaiting-response") return query.where("status", "in", ["needs-submission", "needs-clarification"]);
+    if (filter === "awaiting-review") return query.where("status", "in", ["needs-review", "custom"]);
+    if (filter === "approved") return query.where("status", "==", "closed-approved");
+    if (filter === "denied") return query.where("status", "==", "closed-denied");
+    throw new Error("Invalid input");
+  };
+
+  const baseQuery: Query = firestore.collection("submissionCaseEvents").where("formId", "==", formId).where("isLatest", "==", true);
+  let q: Query = baseQuery;
+  q = applyFilterToQuery(q, filter);
+  q = q.orderBy("timestamp", "desc").orderBy("__name__");
   q = q.limit(batchSize);
   if (lastVisible) {
-    q = q.startAfter(lastVisible);
+    q = q.startAfter(...lastVisible);
   }
 
-  const querySnapshot = await q.get();
-  const cases = querySnapshot.docs.map((doc) => doc.data());
+  let metricsFetchPromise: Promise<number[] | null> = Promise.resolve(null);
+  if (fetchMetrics) {
+    const queries = allFilters.map((filter) => applyFilterToQuery(baseQuery, filter).count().get());
+    metricsFetchPromise = Promise.all(queries).then((snaps) => snaps.map((snap) => snap.data().count));
+  }
+
+  const [querySnapshot, metrics] = await Promise.all([q.get(), metricsFetchPromise]);
+  const cases = querySnapshot.docs.map((doc) => ({
+    id: doc.id,
+    ...doc.data() as any,
+  }));
 
   return {
     cases,
-    lastVisible: cases.length === batchSize ? cases[cases.length - 1].updatedAt : null,
+    lastVisible: cases.length === batchSize ? [
+      cases[cases.length - 1].timestamp,
+      cases[cases.length - 1].id,
+    ] : null,
+    metrics,
   };
 });
 
@@ -246,7 +270,7 @@ export const newCaseEventByOrganization = onCall(async (req) => {
     email: email,
   };
 
-  const { orgId, formDoc } = await validateOrgOwnerFormAccess(authObj, formId);
+  const {orgId, formDoc} = await validateOrgOwnerFormAccess(authObj, formId);
   const formFields = z.array(z.any()).parse(formDoc.get("fields"));
   if (submissionCaseEvent.type === "needs-review") {
     const requiredFields = formFields.filter((f) => f.required);
@@ -270,7 +294,7 @@ export const newCaseEventByOrganization = onCall(async (req) => {
     fileFieldIds.sort((a, b) => a.localeCompare(b));
     const bucket = storage.bucket();
     const fileCopyPromises = fileFieldIds.map(async (fieldId, i) => {
-      const targetFile = bucket.file(`tempFormFiles/${orgId}/file_${i}`);
+      const targetFile = bucket.file(`tempFormFiles/${authObj.uid}/file_${i}`);
       const [exists] = await targetFile.exists();
       if (exists) {
         await targetFile.copy(`formFiles/${formId}/${orgId}/${fieldId}`);
@@ -280,7 +304,7 @@ export const newCaseEventByOrganization = onCall(async (req) => {
     });
     await Promise.all(fileCopyPromises);
     const cleanupFilesPromise = bucket.getFiles({
-      prefix: `tempFormFiles/${orgId}/`,
+      prefix: `tempFormFiles/${authObj.uid}/`,
     }).then(([files_]) => {
       const files = files_.filter((f) => !f.name.endsWith("/"));
       return Promise.all(files.map((f) => f.delete()));
