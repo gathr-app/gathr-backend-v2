@@ -96,6 +96,7 @@ export const createUpdateForm = onCall(async (req) => {
                 status: "needs-submission",
                 isLatest: true,
                 timestamp: now,
+                createdBy: userDetails,
                 formId: updateFormId,
                 orgId: orgId,
                 termKey: termKey,
@@ -141,6 +142,49 @@ export const getForm = onCall(async (req) => {
     id: formDoc.id,
     ...formData as any,
   };
+});
+
+export const getSubmissionCaseEvent = onCall(async (req) => {
+  const authObj = assertLoggedIn(req.auth);
+  const caseEventId = z.string().parse(req.data.caseEventId);
+  const caseEventDoc = await firestore.collection("submissionCaseEvents").doc(caseEventId).get();
+  const formId = z.string().parse(caseEventDoc.get("formId"));
+  if (authObj.token.a) {
+    await validateAdminFormAccess(authObj, formId);
+  } else if (authObj.token.o) {
+    await validateOrgOwnerFormAccess(authObj, formId);
+  } else {
+    throw new Error("Invalid auth token for getting form");
+  }
+  const caseEventData = caseEventDoc.data()!;
+  return {
+    id: caseEventDoc.id,
+    ...caseEventData as any,
+  };
+});
+
+export const getSubmissionCaseAllEvents = onCall(async (req) => {
+  const authObj = assertLoggedIn(req.auth);
+  const formId = z.string().parse(req.data.formId);
+  let formDoc;
+  if (authObj.token.a) {
+    ({formDoc} = await validateAdminFormAccess(authObj, formId));
+  } else if (authObj.token.o) {
+    ({formDoc} = await validateOrgOwnerFormAccess(authObj, formId));
+  } else {
+    throw new Error("Invalid auth token for getting form");
+  }
+  const orgId = z.string().parse(formDoc.get("orgId"));
+  const snap = await firestore.collection("submissionCaseEvents")
+    .where("orgId", "==", orgId)
+    .where("formId", "==", formId)
+    .get();
+  const docs = snap.docs.map((d) => ({
+    id: d.id,
+    ...d.data(),
+  }));
+  docs.sort((a, b) => (a as any).timestamp - (b as any).timestamp);
+  return docs;
 });
 
 export const getAdminForms = onCall(async (req) => {
@@ -272,9 +316,10 @@ export const newCaseEventByOrganization = onCall(async (req) => {
 
   const {orgId, formDoc} = await validateOrgOwnerFormAccess(authObj, formId);
   const formFields = z.array(z.any()).parse(formDoc.get("fields"));
-  if (submissionCaseEvent.type === "needs-review") {
+  if (submissionCaseEvent.status === "needs-review") {
     const requiredFields = formFields.filter((f) => f.required);
-    if (!requiredFields.every((f) => Object.hasOwn(submissionCaseEvent.responses, f.id))) {
+    const submissionFieldIdSet = new Set(submissionCaseEvent.responses.map((r) => r.id));
+    if (!requiredFields.every((f) => submissionFieldIdSet.has(f.id))) {
       throw new Error("Missing required responses for form");
     }
     const submissionCaseSnap = await firestore.collection("submissionCaseEvents")
@@ -315,15 +360,16 @@ export const newCaseEventByOrganization = onCall(async (req) => {
       submissionCaseSnap.docs[0].ref,
       {isLatest: false},
     );
-    const newCaseData = {...submissionCaseSnap.docs[0].data()};
+    const oldCaseData = {...submissionCaseSnap.docs[0].data()};
     batch.create(
       firestore.collection("submissionCaseEvents").doc(),
       {
-        ...newCaseData,
-        status: "needs-review",
+        ...oldCaseData,
+        ...submissionCaseEvent,
         isLatest: true,
         isResubmission: false,
         timestamp: now,
+        createdBy: userRecord,
       },
     );
     await Promise.all([
@@ -333,11 +379,4 @@ export const newCaseEventByOrganization = onCall(async (req) => {
   } else {
     console.log("TODO");
   }
-  await firestore.collection("submissionCaseEvents").add({
-    ...submissionCaseEvent,
-    formId: formId,
-    orgId: orgId,
-    timestamp: Date.now(),
-    createdBy: userRecord,
-  });
 });

@@ -94,17 +94,22 @@ const DateRangeSchema = z.object({
 });
 
 // form field
-const FormFieldSchema = z.object({
+const FormFieldSchemaBase = z.object({
   id: z.string().max(50),
   type: FieldTypeSchema,
   label: z.string().max(500),
   description: z.string().max(5000).optional(),
   required: z.boolean(),
   options: z.array(FieldOptionSchema).optional(),
+  page: z.number(),
+});
+const FormFieldSchema = FormFieldSchemaBase.extend({
   validation: ValidationRuleSchema.optional(),
   acceptedExtensions: z.array(z.string().max(10)).optional(),
   dateRange: DateRangeSchema.optional(),
-  page: z.number(),
+});
+export const FormRenderFieldSchema = FormFieldSchemaBase.extend({
+  response: z.union([z.string().max(5000), z.array(z.string().max(5000))]),
 });
 
 // recipients + settings
@@ -161,16 +166,16 @@ export type FormConfig = z.infer<typeof FormConfigSchema>;
 SUBMISSIONS
 ========================================= */
 
-export const SubmissionCaseEventSchema = z.discriminatedUnion("type", [
+export const SubmissionCaseEventSchema = z.discriminatedUnion("status", [
   z.object({
-    type: z.literal("needs-submission"),
+    status: z.literal("needs-submission"),
   }),
   z.object({
-    type: z.literal("needs-review"),
-    responses: z.record(z.string().max(50), z.string().max(5000)),
+    status: z.literal("needs-review"),
+    responses: z.array(FormRenderFieldSchema),
   }),
   z.object({
-    type: z.enum([
+    status: z.enum([
       "needs-clarification",
       "closed-approved",
       "closed-denied",
@@ -178,7 +183,9 @@ export const SubmissionCaseEventSchema = z.discriminatedUnion("type", [
     comment: z.string().max(5000).optional(),
   }),
   z.object({
-    type: z.literal("custom"),
+    status: z.literal("custom"),
     customMessage: z.string(),
   }),
 ]);
+
+export type SubmissionCaseEvent = z.infer<typeof SubmissionCaseEventSchema>;
