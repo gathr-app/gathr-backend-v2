@@ -1,9 +1,10 @@
-import {HttpsError, onCall} from "firebase-functions/https";
+import {onCall} from "firebase-functions/https";
 import {FieldValue} from "firebase-admin/firestore";
 import {onSchedule} from "firebase-functions/scheduler";
 
 import {assertAllKeys, assertLoggedIn, firestore, getUniversityDomain, secondsSince1970, validateArg, auth} from "./utils";
 import {allTagsSet, allMajorsSet} from "./constants";
+import {z} from "zod";
 
 export const createUser = onCall((req) => {
   const authObj = assertLoggedIn(req.auth);
@@ -40,32 +41,17 @@ export const onboardUser = onCall(async (req) => {
 
 export const joinOrg = onCall(async (req) => {
   const authObj = assertLoggedIn(req.auth);
-  const email = authObj.token.email;
-  if (email === undefined) {
-    throw new Error("Email undefined");
+  const email = z.string().parse(authObj.token.email);
+  const on = z.string().parse(req.data.on);
+  const profileDocRef = firestore.collection("profileMappings").doc(on);
+  const profileDoc = await profileDocRef.get();
+  if (profileDoc.get("universityDomain") !== getUniversityDomain(authObj)) {
+    throw new Error("Cannot join org from another domain");
   }
-  assertAllKeys(req.data, ["on"]);
-  const on = String(req.data.on);
-  const igDocRef = firestore.collection("profileMappings").doc(on);
-  const igDoc = await igDocRef.get();
-  if (!igDoc.exists) {
-    throw new HttpsError("invalid-argument", "Org ID does not exist");
-  }
-  if (igDoc.data()?.universityDomain !== getUniversityDomain(authObj)) {
-    throw new HttpsError("permission-denied", "Cannot join org from another domain");
-  }
-  const memberMappingCollection = firestore.collection("memberMappings");
-  const memberSnapshot = await memberMappingCollection
-    .where("by", "==", email)
-    .where("on", "==", on)
-    .get();
-  if (!memberSnapshot.empty) {
-    throw new HttpsError("invalid-argument", "You have already joined this organization");
-  }
-
   const batch = firestore.batch();
+  const memberMappingKey = `${on}_${email}`;
   batch.create(
-    memberMappingCollection.doc(),
+    firestore.collection("memberMappings").doc(memberMappingKey),
     {
       by: email,
       on: on,
@@ -73,7 +59,7 @@ export const joinOrg = onCall(async (req) => {
     },
   );
   batch.update(
-    igDocRef,
+    profileDocRef,
     {memberCount: FieldValue.increment(1)},
   );
   batch.update(
@@ -85,39 +71,21 @@ export const joinOrg = onCall(async (req) => {
 
 export const leaveOrg = onCall(async (req) => {
   const authObj = assertLoggedIn(req.auth);
-  const email = authObj.token.email;
-  if (email === undefined) {
-    throw new Error("Email undefined");
+  const email = z.string().parse(authObj.token.email);
+  const on = z.string().parse(req.data.on);
+  const profileDocRef = firestore.collection("profileMappings").doc(on);
+  const profileDoc = await profileDocRef.get();
+  if (profileDoc.get("universityDomain") !== getUniversityDomain(authObj)) {
+    throw new Error("Cannot leave org from another domain");
   }
-  assertAllKeys(req.data, ["on"]);
-  const on = String(req.data.on);
-  const igDocRef = firestore.collection("profileMappings").doc(on);
-  const igDoc = await igDocRef.get();
-  if (!igDoc.exists) {
-    throw new HttpsError("invalid-argument", "Org ID does not exist");
-  }
-  if (igDoc.data()?.universityDomain !== getUniversityDomain(authObj)) {
-    throw new HttpsError("permission-denied", "Cannot leave org from another domain");
-  }
-  const memberMappingCollection = firestore.collection("memberMappings");
-  const memberSnapshot = await memberMappingCollection
-    .where("by", "==", email)
-    .where("on", "==", on)
-    .get();
-  if (memberSnapshot.docs.length > 1) {
-    throw new Error(`Inconsistent member mapping length ${memberSnapshot.docs.length}`);
-  }
-  if (memberSnapshot.empty) {
-    throw new HttpsError("invalid-argument", "You have not yet joined this organization");
-  }
-
   const batch = firestore.batch();
+  const memberMappingKey = `${on}_${email}`;
   batch.delete(
-    memberSnapshot.docs[0].ref,
+    firestore.collection("memberMappings").doc(memberMappingKey),
     {exists: true}
   );
   batch.update(
-    igDocRef,
+    profileDocRef,
     {memberCount: FieldValue.increment(-1)},
   );
   batch.update(
@@ -129,29 +97,27 @@ export const leaveOrg = onCall(async (req) => {
 
 export const addEvent = onCall(async (req) => {
   const authObj = assertLoggedIn(req.auth);
-  assertAllKeys(req.data, ["docId"]);
-  const email = authObj.token.email;
-  if (email === undefined) {
-    throw new Error("Undefined email");
-  }
-  const rsvpMode = req.data.rsvpMode = String(req.data.rsvpMode ?? "accepted");
-  if (!["accepted", "tentative", "declined"].includes(rsvpMode)) {
-    throw new HttpsError("invalid-argument", `Invalid RSVP argument: ${rsvpMode}`);
-  }
-  const docId = String(req.data.docId);
+  const docId = z.string().parse(req.data.docId);
+  const occurrenceId = z.number().parse(req.data.occurrenceId);
+  const email = z.string().parse(authObj.token.email);
+  const rsvpMode = z.enum(["accepted", "declined", "tentative"]).default("accepted").parse(req.data.rsvpMode);
   const universityDomain = getUniversityDomain(authObj);
   const postDocRef = firestore.collection("posts").doc(docId);
-  const doc = await postDocRef.get();
-  if (doc.data()?.universityDomain !== universityDomain) {
-    throw new HttpsError("permission-denied", `User ${email} cannot join ${docId}`);
+  const postDoc = await postDocRef.get();
+  const occurrences = postDoc.get("occurrences");
+  const targetOcc = occurrences.find((o: any) => o.occurrenceId === occurrenceId);
+  if (postDoc.get("universityDomain") !== universityDomain) {
+    throw new Error(`User ${email} cannot join ${docId}`);
   }
-  const rsvpDocRef = firestore.collection("rsvps").doc(docId);
-  await rsvpDocRef.update({
-    accepted: FieldValue.arrayRemove(email),
-    declined: FieldValue.arrayRemove(email),
-    tentative: FieldValue.arrayRemove(email),
-    notResponded: FieldValue.arrayRemove(email),
-    [rsvpMode]: FieldValue.arrayUnion(email),
+  const rsvpKey = `${docId}_${occurrenceId}_${email}`;
+  await firestore.collection("rsvpMappings").doc(rsvpKey).set({
+    by: email,
+    on: docId,
+    at: Date.now(),
+    occurrenceId: occurrenceId,
+    startDate: z.number().parse(targetOcc.startDate),
+    isFresh: true,
+    status: rsvpMode,
   });
 });
 
@@ -198,53 +164,38 @@ export const deleteUser = onCall(async (req) => {
   if (email === undefined) {
     throw new Error("Undefined email");
   }
-  const promises: Promise<unknown>[] = [];
-  promises.push(firestore.collection("users").doc(authObj.uid).delete({exists: true}));
+  const batch = firestore.batch();
+  batch.delete(firestore.collection("users").doc(authObj.uid), {exists: true});
   const [
     memberSnapshot,
     fcmSnapshot,
     igTokSnapshot,
-    rsvpSnapshot1,
-    rsvpSnapshot2,
-    rsvpSnapshot3,
-    rsvpSnapshot4,
+    rsvpSnap,
   ] = await Promise.all([
     firestore.collection("memberMappings").where("by", "==", email).get(),
     firestore.collection("fcmTokens").where("user", "==", authObj.uid).get(),
     firestore.collection("nonLicensedTokenStore").where("email", "==", authObj.token.email).get(),
-    firestore.collection("rsvps").where("accepted", "array-contains", email).get(),
-    firestore.collection("rsvps").where("declined", "array-contains", email).get(),
-    firestore.collection("rsvps").where("tentative", "array-contains", email).get(),
-    firestore.collection("rsvps").where("notResponded", "array-contains", email).get(),
+    firestore.collection("rsvpMappings").where("by", "==", email).get(),
   ]);
   memberSnapshot.docs.forEach((doc) => {
-    const on = doc.data().on;
-    promises.push(doc.ref.delete({exists: true}));
-    promises.push(firestore.collection("memberLists").doc(on).update({
+    const on = doc.get("on");
+    batch.delete(doc.ref, {exists: true});
+    batch.update(firestore.collection("memberLists").doc(on), {
       memberList: FieldValue.arrayRemove(email),
-    }));
-    promises.push(firestore.collection("profileMappings").doc(on).update({
+    });
+    batch.update(firestore.collection("profileMappings").doc(on), {
       memberCount: FieldValue.increment(-1),
-    }));
+    });
   });
   fcmSnapshot.docs.forEach((doc) => {
-    promises.push(doc.ref.delete({exists: true}));
+    batch.delete(doc.ref, {exists: true});
   });
   igTokSnapshot.docs.forEach((doc) => {
-    promises.push(doc.ref.delete({exists: true}));
+    batch.delete(doc.ref, {exists: true});
   });
-  rsvpSnapshot1.docs.forEach((doc) => {
-    promises.push(doc.ref.update({accepted: FieldValue.arrayRemove(email)}));
+  rsvpSnap.docs.forEach((doc) => {
+    batch.delete(doc.ref, {exists: true});
   });
-  rsvpSnapshot2.docs.forEach((doc) => {
-    promises.push(doc.ref.update({declined: FieldValue.arrayRemove(email)}));
-  });
-  rsvpSnapshot3.docs.forEach((doc) => {
-    promises.push(doc.ref.update({tentative: FieldValue.arrayRemove(email)}));
-  });
-  rsvpSnapshot4.docs.forEach((doc) => {
-    promises.push(doc.ref.update({notResponded: FieldValue.arrayRemove(email)}));
-  });
-  promises.push(auth.deleteUser(authObj.uid));
-  await Promise.all(promises);
+  await batch.commit();
+  await auth.deleteUser(authObj.uid);
 });

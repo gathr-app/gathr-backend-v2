@@ -6,6 +6,7 @@ import {getDownloadURL} from "firebase-admin/storage";
 import {UserRecord} from "firebase-admin/auth";
 import {AuthData} from "firebase-functions/tasks";
 import {onSchedule} from "firebase-functions/scheduler";
+import {z} from "zod";
 
 import qrcode = require("qrcode-generator");
 import {onMessagePublished} from "firebase-functions/pubsub";
@@ -179,67 +180,62 @@ const formatDateLocal = (date: number, tz: string) => {
   }).format(date);
 };
 
-const sendCreateUpdateDeleteMessage = async (mode: "create" | "update" | "delete", recipients: string[], authObj: AuthData, docId: string, orgId: string, updateMessage: string, title: string, location: string, startDate: number, endDate: number, oldTitle?: string, oldLocation?: string, oldStart?: number, oldEnd?: number): Promise<void> => {
-  const doc = await firestore.collection("profileMappings").doc(orgId).get();
-  const orgName = doc.data()?.shortName as string | undefined;
-  if (orgName === undefined) {
-    throw new Error("Organization name not found");
-  }
+const sendCreateUpdateDeleteMessage = async (mode: "Create" | "Update" | "Delete", recipients: string[], authObj: AuthData, docId: string, orgFullName: string, updateMessage: string, newTitle: string, oldTitle: string, occurrenceDiff: OccurrenceDiff, rootOccurrenceDiff?: OccurrenceDiff): Promise<void> => {
   const tz = getUserTimeZone(authObj);
-  /* eslint-disable @typescript-eslint/no-non-null-assertion */
-  const msgData: Record<string, string> = mode === "create" ? {
-    mode: "respondCreate",
+  const msgData: Record<string, string> = {
+    mode: `post${mode}`,
+    diff: JSON.stringify(occurrenceDiff),
     docId: docId,
-    title: title,
-    location: location,
-    startDate: String(startDate),
-    endDate: String(endDate),
-  } : mode === "update" ? {
-    mode: "respondUpdate",
-    docId: docId,
-    title: title,
-    location: location,
-    startDate: String(startDate),
-    endDate: String(endDate),
-    oldTitle: oldTitle!,
-    oldLocation: oldLocation!,
-    oldStart: String(oldStart!),
-    oldEnd: String(oldEnd!),
-  } : {
-    mode: "respondDelete",
-    docId: docId,
-    oldTitle: oldTitle!,
-    oldLocation: oldLocation!,
-    oldStart: String(oldStart!),
-    oldEnd: String(oldEnd!),
+    title: newTitle,
+    oldTitle: oldTitle,
   };
-  /* eslint-enable @typescript-eslint/no-non-null-assertion */
   let msgNotification;
-  if (mode === "create") {
+  if (mode === "Create") {
     msgNotification = {
-      title: `[New Event from ${orgName}] ${title} is happening on ${formatDateLocal(startDate, tz)}`,
+      title: `[New Event from ${orgFullName}] ${newTitle} is happening on ${formatDateLocal(occurrenceDiff[0].startDate, tz)}`,
       body: "Click to RSVP!",
     };
-  } else if (mode === "update") {
-    const timeChange =
-      startDate === oldStart && endDate === oldEnd ? null :
-        startDate === oldStart ? "Event duration changed" :
-          `Rescheduled to ${formatDateLocal(startDate, tz)}`;
-    const locationChange = location === oldLocation ? null : location;
-    const changeMsg =
-      timeChange === null && locationChange === null ? "" : // frontend should not allow this
-        timeChange === null ? `Location changed to ${locationChange}. Please click to RSVP again.` :
-          locationChange === null ? `${timeChange}. Please click to RSVP again.` :
-            `${timeChange} and location changed to ${locationChange}. Please click to RSVP again.`;
-    const changeMsgWithUpdateMsg = updateMessage === "" ? changeMsg : `${changeMsg}\nOrganizer message: ${updateMessage}`;
-    msgNotification = {
-      title: `[Event Update by ${orgName}] ${title}`,
-      body: changeMsgWithUpdateMsg,
-    };
+  } else if (mode === "Update") {
+    if (rootOccurrenceDiff === undefined) {
+      let modifyMethod: "added" | "removed" | "changed";
+      if (occurrenceDiff.every((o) => o.method === "ADD")) {
+        modifyMethod = "added";
+      } else if (occurrenceDiff.every((o) => o.method === "REMOVE")) {
+        modifyMethod = "removed";
+      } else {
+        modifyMethod = "changed";
+      }
+      msgNotification = {
+        title: `[Event Update by ${orgFullName}] ${newTitle}`,
+        body: updateMessage === "" ? `Future occurrences were ${modifyMethod}. Click to view.` : updateMessage,
+      };
+    } else {
+      const newStart = rootOccurrenceDiff[0].startDate;
+      const oldStart = rootOccurrenceDiff[1].startDate;
+      const newEnd = rootOccurrenceDiff[0].endDate;
+      const oldEnd = rootOccurrenceDiff[1].endDate;
+      const newLoc = rootOccurrenceDiff[0].location;
+      const oldLoc = rootOccurrenceDiff[1].location;
+      const timeChange =
+        newStart === oldStart && newEnd === oldEnd ? null :
+          newStart === oldStart ? "Event duration changed" :
+            `Rescheduled to ${formatDateLocal(newStart, tz)}`;
+      const locationChange = newLoc === oldLoc ? null : newLoc;
+      const changeMsg =
+        timeChange === null && locationChange === null ? "" : // frontend should not allow this
+          timeChange === null ? `Location changed to ${locationChange}. Please click to RSVP again.` :
+            locationChange === null ? `${timeChange}. Please click to RSVP again.` :
+              `${timeChange} and location changed to ${locationChange}. Please click to RSVP again.`;
+      const changeMsgWithUpdateMsg = updateMessage === "" ? changeMsg : updateMessage;
+      msgNotification = {
+        title: `[Event Update by ${orgFullName}] ${newTitle}`,
+        body: changeMsgWithUpdateMsg,
+      };
+    }
   } else {
     msgNotification = {
-      title: `[Event Canceled by ${orgName}] ${title}`,
-      body: updateMessage !== "" ? `Organizer message: ${updateMessage}` : "The event has been removed from your calendar.",
+      title: `[Event Canceled by ${orgFullName}] ${oldTitle}`,
+      body: updateMessage === "" ? "The event has been removed from your calendar." : updateMessage,
     };
   }
   await sendPushNotifToMemberList(recipients, {
@@ -266,63 +262,105 @@ const sendCreateUpdateDeleteMessage = async (mode: "create" | "update" | "delete
   });
 };
 
-interface PostPartialData {
-  mediaId: string,
-  orgId: string,
-  title: string,
-  description: string | null,
-  mediaUrls: { url: string, thumbUrl: string, width: number, height: number, type: "image" | "video", storageIdx: number }[],
-  startDate: number,
-  endDate: number,
-  location: string,
-  tags: string[],
-  permalink: string,
-  universityDomain: string,
+interface GathrPostOccurrence {
+  occurrenceId: number;
+  startDate: number;
+  endDate: number;
+  location: string;
 }
+
+interface PostPartialData {
+  mediaId: string;
+  orgId: string;
+  title: string;
+  description: string | null;
+  mediaUrls: { url: string; thumbUrl: string; width: number; height: number; type: "image" | "video"; storageIdx: number }[];
+  startDate: number;
+  endDate: number;
+  location: string;
+  occurrences: GathrPostOccurrence[]
+  tags: string[];
+  permalink: string;
+  universityDomain: string;
+}
+
+type OccurrenceDiff = { method: "ADD" | "REMOVE"; location: string; startDate: number; endDate: number; }[];
+
 const createUpdatePostCommon = async (req: CallableRequest): Promise<PostPartialData> => {
   const authObj = assertLoggedIn(req.auth);
   const universityDomain = getUniversityDomain(authObj);
-  assertAllKeys(req.data, ["mediaId", "title", "description", "mediaFileNames", "startDate", "endDate", "location", "tags", "permalink"]);
-  const mediaId = String(req.data.mediaId);
-  const title = String(req.data.title);
-  const description = req.data.description === null ? null : String(req.data.description);
-  const mediaFileNames = req.data.mediaFileNames as { name: string, width: number, height: number, ignoreFileMove: boolean }[];
-  const startDate = Number(req.data.startDate);
-  const endDate = Number(req.data.endDate);
-  const location = String(req.data.location);
-  const tags = req.data.tags as string[];
-  const permalink = String(req.data.permalink);
-  validateArg(title, "title", (arg) => (arg as string).length <= 100 && (arg as string).length > 0);
-  validateArg(description, "description", (arg) => arg === null || (arg as string).length <= 2500);
-  validateArg(mediaFileNames, "mediaFileNames", (arg) => {
-    if (!Array.isArray(arg)) return false;
-    if (arg.length > appConstants.MAX_MEDIA_PER_POST) return false;
-    if (arg.length === 0) return false;
-    for (const item of arg) {
-      if (typeof item.name !== "string") return false;
-      if (!(/^(image|video)_([0-9]|1[0-9]|20)$/.test(item.name))) return false;
-      if (typeof item.width !== "number") return false;
-      if (typeof item.height !== "number") return false;
+  const mediaId = z.string().parse(req.data.mediaId);
+  const title = z.string().min(1, "Title cannot be empty").max(100, "Title is too long").parse(req.data.title);
+  const description = z.string().max(2500, "Description is too long").nullable().parse(req.data.description);
+  const mediaFileNames = (
+    z.array(
+      z.object({
+        name: z
+          .string()
+          .regex(/^(image|video)_([0-9]|1[0-9]|20)$/, {
+            message: "Invalid media file name",
+          }),
+        width: z.number(),
+        height: z.number(),
+        ignoreFileMove: z.boolean(),
+      })
+    )
+      .min(1, "At least one media file is required")
+      .max(appConstants.MAX_MEDIA_PER_POST, "Too many media files")
+      .parse(req.data.mediaFileNames)
+  );
+  const occurrences: GathrPostOccurrence[] = z.array(
+    z.object({
+      occurrenceId: z.number(),
+      startDate: z.number(),
+      endDate: z.number(),
+      location: z.string().min(1).max(200),
+    }).refine((o) => o.startDate < o.endDate)
+  ).min(1).refine((arr) => {
+    let dateCheck = Date.now() - 5 * 60 * 1000;
+    let occCheck = -1;
+    for (const item of arr) {
+      if (item.startDate < dateCheck) return false;
+      const delta = (item.endDate - item.startDate) / (1000 * 60);
+      if (delta > 60 * 24 || delta < 15) return false;
+      if (item.occurrenceId <= occCheck) return false;
+      dateCheck = item.endDate;
+      occCheck = item.occurrenceId;
     }
     return true;
-  });
-  validateArg([startDate, endDate], "dates", (arg) => (arg as number[])[0] < (arg as number[])[1]);
-  validateArg(tags, "tags", (arg) => {
-    if (!Array.isArray(arg)) return false;
-    for (const item of arg) {
-      if (!allTagsSet.has(item)) return false;
-    }
-    if (arg.length > 5) return false;
-    return true;
-  });
-  validateArg(location, "location", (arg) => (arg as string).length <= 200);
-  validateArg(permalink, "permalink", (arg) => {
-    if (arg === "manual") return true;
-    if (typeof arg !== "string" || arg.length > 100) return false;
-    const url = new URL(arg);
-    if (url.protocol !== "https:") return false;
-    return true;
-  });
+  }).parse(
+    req.data.occurrences === undefined ?
+      [{occurrenceId: 0, startDate: req.data.startDate, endDate: req.data.endDate, location: req.data.location}] :
+      req.data.occurrences
+  );
+  const now = Date.now();
+  const upcomingOcc = occurrences.find((o) => o.startDate > now);
+  const {startDate, endDate, location} = upcomingOcc === undefined ? occurrences[occurrences.length - 1] : upcomingOcc;
+  const tags = (
+    z.array(z.string())
+      .max(5, "Too many tags")
+      .refine(
+        (tags) => tags.every((tag) => allTagsSet.has(tag)),
+        {message: "One or more tags are invalid"}
+      )
+      .parse(req.data.tags)
+  );
+  const permalink = (
+    z.union([
+      z.literal("manual"),
+      z.string()
+        .max(100, "Permalink is too long")
+        .refine((val) => {
+          try {
+            const url = new URL(val);
+            return url.protocol === "https:";
+          } catch {
+            return false;
+          }
+        }, {message: "Permalink must be a valid https URL"}),
+    ])
+      .parse(req.data.permalink)
+  );
   const {orgId} = await getOrgDetailsFromAuth(authObj);
 
   const bucket = storage.bucket();
@@ -392,6 +430,7 @@ const createUpdatePostCommon = async (req: CallableRequest): Promise<PostPartial
     startDate,
     endDate,
     location,
+    occurrences,
     tags,
     permalink,
     universityDomain,
@@ -401,38 +440,53 @@ const createUpdatePostCommon = async (req: CallableRequest): Promise<PostPartial
 export const createPost = onCall({secrets: [SMTP2GO_API_KEY]}, async (req) => {
   const authObj = assertLoggedIn(req.auth);
   const postPartialData = await createUpdatePostCommon(req);
-  const formId = crypto.randomUUID();
-  const postDoc = await firestore.collection("posts").add({
+  const [memberDoc, orgDoc] = await Promise.all([
+    firestore.collection("memberLists").doc(postPartialData.orgId).get(),
+    firestore.collection("profileMappings").doc(postPartialData.orgId).get(),
+  ]);
+  const memberList = z.array(z.string()).parse(memberDoc.get("memberList"));
+  const batch = firestore.batch();
+  const postDoc = firestore.collection("posts").doc();
+  batch.create(postDoc, {
     ...postPartialData,
     createdAt: FieldValue.serverTimestamp(),
-    rsvpCount: 0,
     updateCount: 0,
     expired: 0,
   });
-  const doc = await firestore.collection("memberLists").doc(postPartialData.orgId).get();
-  const memberData = doc.data();
-  if (memberData === undefined) throw new Error("Undefined member data");
-  const memberList = memberData.memberList;
-  const batch = firestore.batch();
   batch.create(firestore.collection("rsvps").doc(postDoc.id), {
     accepted: [],
     declined: [],
     tentative: [],
     notResponded: memberList,
-    formId: formId,
+    formId: crypto.randomUUID(),
     startDateWithEntropy: postPartialData.startDate + Math.random(), // prevent collisions during pagination
     points: 0,
-  });
-  batch.create(firestore.collection("attendanceFormConfigs").doc(), {
-    title: postPartialData.title,
-    universityDomain: getUniversityDomain(authObj),
-    formId: formId,
-  });
+  }); // TODO: remove compatibility
+  const now = Date.now();
+  for (const email of memberList) {
+    for (const {occurrenceId, startDate} of postPartialData.occurrences) {
+      const mappingData = {
+        by: email,
+        on: postDoc.id,
+        at: now,
+        startDate: startDate,
+        isFresh: false,
+        status: "notResponded",
+        occurrenceId: occurrenceId,
+      };
+      batch.create(
+        firestore.collection("rsvpMappings").doc(`${postDoc.id}_${occurrenceId}_${email}`),
+        mappingData,
+      );
+    }
+  }
+  const sendMailPromise = PROJECT_ID === "gathr-v2-test" ? Promise.resolve() : sendAttendanceFormMail(authObj, postDoc.id, postPartialData.title, process.env.SMTP2GO_API_KEY);
   await Promise.all([
     batch.commit(),
-    sendAttendanceFormMail(authObj, formId, postPartialData.title, process.env.SMTP2GO_API_KEY),
+    sendMailPromise,
   ]);
-  await sendCreateUpdateDeleteMessage("create", memberList, authObj, postDoc.id, postPartialData.orgId, "", postPartialData.title, postPartialData.location, postPartialData.startDate, postPartialData.endDate);
+  const occurrenceDiff = postPartialData.occurrences.map((o) => ({method: "ADD" as const, location: o.location, startDate: o.startDate, endDate: o.endDate}));
+  await sendCreateUpdateDeleteMessage("Create", memberList, authObj, postDoc.id, orgDoc.get("fullName"), "", postPartialData.title, "", occurrenceDiff);
   return {
     docId: postDoc.id,
     mediaUrls: postPartialData.mediaUrls,
@@ -441,92 +495,147 @@ export const createPost = onCall({secrets: [SMTP2GO_API_KEY]}, async (req) => {
 
 export const updatePost = onCall(async (req) => {
   const authObj = assertLoggedIn(req.auth);
-  validateArg(req.data.updateMessage, "updateMessage", (arg) => String(arg).length <= 500);
+  const email = z.string().parse(authObj.token.email);
+  const updateMessage = z.string().max(500).parse(req.data.updateMessage);
   const postPartialData = await createUpdatePostCommon(req);
   const snapshot = await firestore.collection("posts").where("mediaId", "==", postPartialData.mediaId).get();
   if (snapshot.docs.length !== 1) {
-    throw new HttpsError("invalid-argument", `Inconsistent length ${snapshot.docs.length} found`);
+    throw new Error(`Inconsistent length ${snapshot.docs.length} found`);
   }
-  const doc = snapshot.docs[0];
-  const docData = doc.data();
-  if (postPartialData.orgId !== docData.orgId) {
-    throw new HttpsError("permission-denied", "Not allowed to access this ID");
+  const postDoc = snapshot.docs[0];
+  const oldPostData = postDoc.data();
+  if (postPartialData.orgId !== oldPostData.orgId) {
+    throw new Error("Not allowed to access this ID");
   }
-  const locationTimeNotChanged = docData.startDate === postPartialData.startDate && docData.endDate === postPartialData.endDate && docData.location === postPartialData.location;
-  if (locationTimeNotChanged) {
-    await doc.ref.update(postPartialData as Record<string, any>);
+  const oldOccurrences: Record<number, GathrPostOccurrence> = {};
+  oldPostData.occurrences.forEach((o: GathrPostOccurrence) => {
+    oldOccurrences[o.occurrenceId] = o;
+  });
+  const newOccurrences: Record<number, GathrPostOccurrence> = {};
+  postPartialData.occurrences.forEach((o) => {
+    newOccurrences[o.occurrenceId] = o;
+  });
+  const occurrenceDiff: OccurrenceDiff = [];
+  const changedOccurrences: Record<number, ["ADD" | "REMOVE" | "CHANGE", number]> = {};
+  const newTitle = postPartialData.title;
+  const oldTitle = oldPostData.title as string;
+  const newLocation = postPartialData.location;
+  const oldLocation = oldPostData.location as string;
+  const newStartDate = postPartialData.startDate;
+  const oldStartDate = oldPostData.startDate as number;
+  const newEndDate = postPartialData.endDate;
+  const oldEndDate = oldPostData.endDate as number;
+  const rootEventIsSame = oldStartDate === newStartDate && oldEndDate === newEndDate && oldLocation === newLocation;
+  const rootOccurrenceDiff: OccurrenceDiff | undefined = rootEventIsSame ? undefined : [
+    {method: "ADD", startDate: newStartDate, endDate: newEndDate, location: newLocation},
+    {method: "REMOVE", startDate: oldStartDate, endDate: oldEndDate, location: oldLocation},
+  ];
+  Object.keys({...oldOccurrences, ...newOccurrences}).forEach((_occurrenceId) => {
+    const occurrenceId = Number(_occurrenceId);
+    const newOcc = newOccurrences[occurrenceId];
+    const oldOcc = oldOccurrences[occurrenceId];
+    if (oldOcc === undefined) {
+      if (newOcc === undefined) {
+        throw new Error("Invariant: both occurrences are undefined");
+      } else {
+        occurrenceDiff.push({method: "ADD", startDate: newOcc.startDate, endDate: newOcc.endDate, location: newOcc.location});
+        changedOccurrences[occurrenceId] = ["ADD", newOcc.startDate];
+      }
+    } else {
+      if (newOcc === undefined) {
+        occurrenceDiff.push({method: "REMOVE", startDate: oldOcc.startDate, endDate: oldOcc.endDate, location: oldOcc.location});
+        changedOccurrences[occurrenceId] = ["REMOVE", 0];
+      } else if (!(oldOcc.startDate === newOcc.startDate && oldOcc.endDate === newOcc.endDate && oldOcc.location === newOcc.location)) {
+        occurrenceDiff.push({method: "ADD", startDate: newOcc.startDate, endDate: newOcc.endDate, location: newOcc.location});
+        occurrenceDiff.push({method: "REMOVE", startDate: oldOcc.startDate, endDate: oldOcc.endDate, location: oldOcc.location});
+        changedOccurrences[occurrenceId] = ["CHANGE", newOcc.startDate];
+      }
+    }
+  });
+  if (occurrenceDiff.length === 0) {
+    await postDoc.ref.update(postPartialData as Record<string, any>);
   } else {
-    await doc.ref.update({
+    const batch = firestore.batch();
+    batch.update(postDoc.ref, {
       ...postPartialData,
       updateCount: FieldValue.increment(1),
       expired: postPartialData.endDate < Date.now() ? 1 : 0,
     });
-    const rsvpDocRef = firestore.collection("rsvps").doc(doc.id);
-    const rsvpDoc = await rsvpDocRef.get();
-    const rsvpData = rsvpDoc.data();
-    if (rsvpData === undefined) throw new Error("Undefined rsvp data");
-    const allAttendees = [
-      ...rsvpData.accepted,
-      ...rsvpData.tentative,
-      ...rsvpData.declined,
-      ...rsvpData.notResponded,
-    ];
-    await rsvpDocRef.update({
-      accepted: [],
-      declined: [],
-      tentative: [],
-      notResponded: allAttendees,
-      startDateWithEntropy: postPartialData.startDate + Math.random(),
+    const [rsvpMappingSnap, orgDoc] = await Promise.all([
+      firestore.collection("rsvpMappings").where("on", "==", postDoc.id).get(),
+      firestore.collection("profileMappings").doc(postPartialData.orgId).get(),
+    ]);
+    const recipients = new Set<string>();
+    const now = Date.now();
+    rsvpMappingSnap.forEach((d) => {
+      const occurrenceId = z.number().parse(d.get("occurrenceId"));
+      const changedOccItem = changedOccurrences[occurrenceId];
+      const recipient = z.string().parse(d.get("by"));
+      if (changedOccItem[0] === "CHANGE") {
+        batch.update(d.ref, {
+          startDate: changedOccItem[1],
+          isFresh: false,
+        });
+        recipients.add(recipient);
+      } else if (changedOccItem[0] === "REMOVE") {
+        batch.delete(d.ref, {exists: true});
+        recipients.add(recipient);
+      } else if (changedOccItem[0] === "ADD") {
+        recipients.add(recipient);
+        batch.create(
+          firestore.collection("rsvpMappings").doc(`${postDoc.id}_${occurrenceId}_${email}`),
+          {
+            by: email,
+            on: postDoc.id,
+            at: now,
+            startDate: changedOccItem[1],
+            isFresh: false,
+            status: "notResponded",
+            occurrenceId: occurrenceId,
+          }
+        );
+      }
     });
-    await sendCreateUpdateDeleteMessage("update", allAttendees, authObj, doc.id, postPartialData.orgId, String(req.data.updateMessage), postPartialData.title, postPartialData.location, postPartialData.startDate, postPartialData.endDate, docData.title, docData.location, docData.startDate, docData.endDate);
+    await batch.commit();
+    await sendCreateUpdateDeleteMessage("Update", Array.from(recipients), authObj, postDoc.id, orgDoc.get("fullName"), updateMessage, newTitle, oldTitle, occurrenceDiff, rootOccurrenceDiff);
   }
   return {
-    docId: doc.id,
-    mediaUrls: postPartialData.mediaUrls ?? docData.mediaUrls,
+    docId: postDoc.id,
+    mediaUrls: postPartialData.mediaUrls ?? oldPostData.mediaUrls,
   };
 });
 
 export const deletePost = onCall(async (req) => {
   const authObj = assertLoggedIn(req.auth);
-  assertAllKeys(req.data, ["mediaId"]);
-  const mediaId = String(req.data.mediaId);
-  validateArg(req.data.updateMessage, "updateMessage", (arg) => String(arg).length <= 500);
+  const updateMessage = z.string().max(500).parse(req.data.updateMessage);
+  const mediaId = z.string().parse(req.data.mediaId);
   const {orgId} = await getOrgDetailsFromAuth(authObj);
-  const snapshot = await firestore.collection("posts").where("mediaId", "==", mediaId).get();
-  if (snapshot.docs.length !== 1) {
-    throw new HttpsError("invalid-argument", `Inconsistent length ${snapshot.docs.length} found`);
+  const postSnap = await firestore.collection("posts").where("mediaId", "==", mediaId).get();
+  if (postSnap.docs.length !== 1) {
+    throw new HttpsError("invalid-argument", `Inconsistent length ${postSnap.docs.length} found`);
   }
-  const doc = snapshot.docs[0];
-  const docData = doc.data();
-  if (orgId !== docData.orgId) {
+  const postDoc = postSnap.docs[0];
+  const oldPostData = postDoc.data();
+  if (orgId !== oldPostData.orgId) {
     throw new HttpsError("permission-denied", "Not allowed to access this ID");
   }
-  const rsvpDoc = await firestore.collection("rsvps").doc(doc.id).get();
-  const rsvpData = rsvpDoc.data();
-  if (rsvpData === undefined) throw new Error("Undefined rsvp data");
-  const allAttendees = [
-    ...rsvpData.accepted,
-    ...rsvpData.tentative,
-    ...rsvpData.declined,
-    ...rsvpData.notResponded,
-  ];
-  const attendanceFormConfigSnapshot = await firestore.collection("attendanceFormConfigs").where("formId", "==", rsvpData.formId).get();
-  if (attendanceFormConfigSnapshot.docs.length !== 1) {
-    throw new Error(`Received invalid length ${attendanceFormConfigSnapshot.docs.length} for attendance form config snapshot`);
-  }
-  const attendanceFormResponseSnapshot = await firestore.collection("attendanceFormResponses").where("formId", "==", rsvpData.formId).get();
+  const [attendanceSnap, rsvpSnap, profileDoc] = await Promise.all([
+    firestore.collection("attendanceMappings").where("on", "==", postDoc.id).get(),
+    firestore.collection("rsvpMappings").where("on", "==", postDoc.id).get(),
+    firestore.collection("profileMappings").doc(oldPostData.orgId).get(),
+  ]);
   const batch = firestore.batch();
   batch.delete(
-    doc.ref,
+    postDoc.ref,
     {exists: true},
   );
-  batch.delete(
-    firestore.collection("rsvps").doc(doc.id),
-    {exists: true},
-  );
-  batch.delete(attendanceFormConfigSnapshot.docs[0].ref);
-  attendanceFormResponseSnapshot.docs.forEach((doc) => {
+  attendanceSnap.docs.forEach((doc) => {
     batch.delete(doc.ref);
+  });
+  const recipients = new Set<string>();
+  rsvpSnap.forEach((d) => {
+    recipients.add(z.string().parse(d.get("by")));
+    batch.delete(d.ref, {exists: true});
   });
   // we do the following 3 steps sequentially as a failure in parallel can cause problems
   await storage.bucket().getFiles({
@@ -535,7 +644,8 @@ export const deletePost = onCall(async (req) => {
     return Promise.all(files.filter((f) => !f.name.endsWith("/")).map((f) => f.delete()));
   });
   await batch.commit();
-  await sendCreateUpdateDeleteMessage("delete", allAttendees, authObj, doc.id, orgId, String(req.data.updateMessage), "", "", 0, 0, docData.title, docData.location, docData.startDate, docData.endDate);
+  const occurrenceDiff = oldPostData.occurrences.map((o: GathrPostOccurrence) => ({method: "REMOVE", location: o.location, startDate: o.startDate, endDate: o.endDate}));
+  await sendCreateUpdateDeleteMessage("Delete", Array.from(recipients), authObj, postDoc.id, profileDoc.get("fullName"), updateMessage, "", oldPostData.title, occurrenceDiff);
   return true;
 });
 
@@ -554,27 +664,23 @@ export const sendGenericPushMessage = onCall(async (req) => {
   if (orgId !== postDocData.orgId) {
     throw new HttpsError("permission-denied", "Not allowed to access this ID");
   }
-  const orgDoc = await firestore.collection("profileMappings").doc(orgId).get();
-  const orgName = orgDoc.data()?.shortName as string | undefined;
-  if (orgName === undefined) {
-    throw new Error("Organization name not found");
-  }
-  const rsvpDoc = await firestore.collection("rsvps").doc(postDoc.id).get();
-  const rsvpData = rsvpDoc.data();
-  if (rsvpData === undefined) throw new Error("Undefined rsvp data");
-  const allAttendees = [
-    ...rsvpData.accepted,
-    ...rsvpData.tentative,
-    ...rsvpData.declined,
-    ...rsvpData.notResponded,
-  ];
-  await sendPushNotifToMemberList(allAttendees, {
+  const [rsvpSnap, memberDoc, orgDoc] = await Promise.all([
+    firestore.collection("rsvpMappings").where("on", "==", postDoc.id).get(),
+    firestore.collection("memberLists").doc(postDocData.orgId).get(),
+    firestore.collection("profileMappings").doc(orgId).get(),
+  ]);
+  const recipients = new Set(z.array(z.string()).parse(memberDoc.get("memberList")));
+  rsvpSnap.docs.forEach((d) => {
+    recipients.add(z.string().parse(d.get("by")));
+  });
+  const orgName = z.string().parse(orgDoc.get("fullName"));
+  await sendPushNotifToMemberList(Array.from(recipients), {
     notification: {
       title: `[Message from ${orgName}] ${postDocData.title}`,
       body: message,
     },
     data: {
-      mode: "respondGenericUpdate",
+      mode: "postGenericUpdate",
       docId: docId,
     },
     android: {
@@ -602,7 +708,7 @@ export const updatePoints = onCall(async (req) => {
     throw new HttpsError("permission-denied", "Not allowed to access this post");
   }
   await firestore.collection("rsvps").doc(req.data.docId).update({points});
-});
+}); // TODO: remove
 
 export const updateOrg = onCall(async (req) => {
   const authObj = assertLoggedIn(req.auth);
@@ -725,27 +831,29 @@ export const handlePushNotifJob = onMessagePublished("push-notif-queue", async (
 });
 
 export const checkin = onRequest({cors: PROJECT_ID === "gathr-v2-test" ? true : "https://getgathr.app"}, async (req, res) => {
-  const formId = String(req.body.formId);
-  const additionalData = req.body.additionalData;
-  const name = String(req.body.name);
-  const email = String(req.body.email);
-  validateArg(additionalData, "additionalData", (arg) => typeof arg === "object" && arg !== null && !Array.isArray(arg));
-  const configSnapshot = await firestore.collection("attendanceFormConfigs").where("formId", "==", formId).get();
-  if (configSnapshot.docs.length !== 1) {
-    throw new Error(`Invalid length ${configSnapshot.docs.length} for form configs.`);
-  }
-  const formDocData = configSnapshot.docs[0].data();
-  if (!email.endsWith(`@${formDocData.universityDomain}`)) {
+  const postId = z.string().parse(req.body.postId);
+  const occurrenceId = z.number().parse(req.body.occurrenceId);
+  const additionalData = z.record(z.string(), z.string().or(z.array(z.string()))).parse(req.body.additionalData);
+  const name = z.string().max(200).parse(req.body.name);
+  const email = z.email().parse(req.body.email);
+  const [postDoc, attendanceSnap] = await Promise.all([
+    firestore.collection("posts").doc(postId).get(),
+    firestore.collection("attendanceMappings").where("postId", "==", postId).where("occurrenceId", "==", occurrenceId).where("email", "==", email).get(),
+  ]);
+  if (!email.endsWith(`@${postDoc.get("universityDomain")}`)) {
     throw new Error("Invalid university domain");
   }
-  const responseSnapshot = await firestore.collection("attendanceFormResponses").where("formId", "==", formId).where("email", "==", email).get();
-  if (!responseSnapshot.empty) {
+  if (!attendanceSnap.empty) {
     res.send(false);
     return;
   }
-  await firestore.collection("attendanceFormResponses").add({
-    name, email, additionalData, formId,
-    createdAt: FieldValue.serverTimestamp(),
+  await firestore.collection("attendanceMappings").add({
+    by: email,
+    on: postId,
+    at: Date.now(),
+    byName: name,
+    occurrenceId: occurrenceId,
+    additionalData: additionalData,
   });
   res.send(true);
 });

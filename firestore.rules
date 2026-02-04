@@ -35,6 +35,11 @@ service cloud.firestore {
     	allow read: if isSignedIn();
       allow write: if false;
     }
+
+    match /rsvpMappings/{rsvpMappingItem} {
+    	allow read: if isSignedIn();
+      allow write: if false;
+    }
     
     match /allOrgs/{allOrgsItem} {
     	allow read: if isSignedIn();
@@ -53,6 +58,11 @@ service cloud.firestore {
 
     match /attendanceFormConfigs/{attendanceFormConfigItem} {
     	allow read: if true;
+      allow write: if false;
+    }
+
+    match /attendanceMappings/{attendanceMappingItem} {
+    	allow read: if isSignedIn();
       allow write: if false;
     }
 
