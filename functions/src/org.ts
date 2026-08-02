@@ -1,12 +1,12 @@
 import {CallableRequest, HttpsError, onCall, onRequest} from "firebase-functions/https";
-import {assertAllKeys, assertLoggedIn, validateArg, firestore, storage, getOrgDetailsFromAuth, getUniversityDomain, auth, sendPushNotifToMemberList, getUserTimeZone, checkIsLicensed, sendPushMessageWithRetry, secondsSince1970} from "./utils";
-import {allCategoriesSet, allMajorsSet, allTagsSet, appConstants, PROJECT_ID, SMTP2GO_API_KEY} from "./constants";
+import {assertAllKeys, assertLoggedIn, validateArg, firestore, storage, getOrgDetailsFromAuth, getUniversityDomain, auth, sendPushNotifToMemberList, getUserTimeZone, checkIsLicensed, sendPushMessageWithRetry, secondsSince1970, cloudTasksClient} from "./utils";
+import {allCategoriesSet, allMajorsSet, allTagsSet, appConstants, CLOUD_TASKS_KEY, PROJECT_ID, PROJECT_LOCATION, SMTP2GO_API_KEY} from "./constants";
 import {FieldValue} from "firebase-admin/firestore";
 import {getDownloadURL} from "firebase-admin/storage";
 import {UserRecord} from "firebase-admin/auth";
 import {AuthData} from "firebase-functions/tasks";
-import {onSchedule} from "firebase-functions/scheduler";
 import {z} from "zod";
+
 
 import qrcode = require("qrcode-generator");
 import {onMessagePublished} from "firebase-functions/pubsub";
@@ -437,7 +437,29 @@ const createUpdatePostCommon = async (req: CallableRequest): Promise<PostPartial
   };
 };
 
-export const createPost = onCall({secrets: [SMTP2GO_API_KEY]}, async (req) => {
+const createCloudTask = (secret: string, queue: string, handler: string, executeDate: number, body: object) => {
+  const MAX_SCHEDULE_DATE = Date.now() + 30 * 24 * 60 * 60 * 1000;
+  const parent = cloudTasksClient.queuePath(PROJECT_ID, PROJECT_LOCATION, queue);
+  const task = {
+    httpRequest: {
+      httpMethod: "POST" as const,
+      url: `https://${PROJECT_LOCATION}-${PROJECT_ID}.cloudfunctions.net/${handler}`,
+      headers: {
+        "Content-Type": "application/json",
+        "X-Internal-Secret": secret,
+      },
+      body: Buffer.from(
+        JSON.stringify({...body, executeDate})
+      ).toString("base64"),
+    },
+    scheduleTime: {
+      seconds: Math.floor(Math.min(MAX_SCHEDULE_DATE, executeDate) / 1000),
+    },
+  };
+  return cloudTasksClient.createTask({parent, task});
+};
+
+export const createPost = onCall({secrets: [SMTP2GO_API_KEY, CLOUD_TASKS_KEY]}, async (req) => {
   const authObj = assertLoggedIn(req.auth);
   const postPartialData = await createUpdatePostCommon(req);
   const [memberDoc, orgDoc] = await Promise.all([
@@ -481,19 +503,20 @@ export const createPost = onCall({secrets: [SMTP2GO_API_KEY]}, async (req) => {
     }
   }
   const sendMailPromise = PROJECT_ID === "gathr-v2-test" ? Promise.resolve() : sendAttendanceFormMail(authObj, postDoc.id, postPartialData.title, process.env.SMTP2GO_API_KEY);
-  await Promise.all([
-    batch.commit(),
-    sendMailPromise,
-  ]);
   const occurrenceDiff = postPartialData.occurrences.map((o) => ({method: "ADD" as const, location: o.location, startDate: o.startDate, endDate: o.endDate}));
-  await sendCreateUpdateDeleteMessage("Create", memberList, authObj, postDoc.id, orgDoc.get("fullName"), "", postPartialData.title, "", occurrenceDiff);
+  await batch.commit();
+  await Promise.all([
+    sendCreateUpdateDeleteMessage("Create", memberList, authObj, postDoc.id, orgDoc.get("fullName"), "", postPartialData.title, "", occurrenceDiff),
+    sendMailPromise,
+    createCloudTask(process.env.CLOUD_TASKS_KEY!, "advancePostOccurrenceQueue", "advancePostOccurrence", postPartialData.endDate, {postId: postDoc.id}),
+  ]);
   return {
     docId: postDoc.id,
     mediaUrls: postPartialData.mediaUrls,
   };
 });
 
-export const updatePost = onCall(async (req) => {
+export const updatePost = onCall({secrets: [CLOUD_TASKS_KEY]}, async (req) => {
   const authObj = assertLoggedIn(req.auth);
   const email = z.string().parse(authObj.token.email);
   const updateMessage = z.string().max(500).parse(req.data.updateMessage);
@@ -597,7 +620,10 @@ export const updatePost = onCall(async (req) => {
       }
     });
     await batch.commit();
-    await sendCreateUpdateDeleteMessage("Update", Array.from(recipients), authObj, postDoc.id, orgDoc.get("fullName"), updateMessage, newTitle, oldTitle, occurrenceDiff, rootOccurrenceDiff);
+    await Promise.all([
+      sendCreateUpdateDeleteMessage("Update", Array.from(recipients), authObj, postDoc.id, orgDoc.get("fullName"), updateMessage, newTitle, oldTitle, occurrenceDiff, rootOccurrenceDiff),
+      createCloudTask(process.env.CLOUD_TASKS_KEY!, "advancePostOccurrenceQueue", "advancePostOccurrence", postPartialData.endDate, {postId: postDoc.id}),
+    ]);
   }
   return {
     docId: postDoc.id,
@@ -858,8 +884,57 @@ export const checkin = onRequest({cors: PROJECT_ID === "gathr-v2-test" ? true : 
   res.send(true);
 });
 
-export const expirePosts = onSchedule("0 */12 * * *", async () => {
-  const snapshot = await firestore.collection("posts").where("expired", "==", 0).where("endDate", "<", Date.now()).get();
-  const promises = snapshot.docs.map(async (doc) => doc.ref.update({expired: 1}));
-  await Promise.all(promises);
+// export const expirePosts = onSchedule("0 */12 * * *", async () => {
+//   const snapshot = await firestore.collection("posts").where("expired", "==", 0).where("endDate", "<", Date.now()).get();
+//   const promises = snapshot.docs.map(async (doc) => doc.ref.update({expired: 1}));
+//   await Promise.all(promises);
+// });
+
+export const advancePostOccurrence = onRequest({secrets: [CLOUD_TASKS_KEY]}, async (req, res) => {
+  try {
+    const secret = req.headers["x-internal-secret"];
+    const expectedSecret = process.env.CLOUD_TASKS_KEY;
+    if (!secret || secret !== expectedSecret) {
+      res.status(401).send("Unauthorized");
+      return;
+    }
+    const postId = z.string().parse(req.body.postId);
+    const executeDate = z.number().parse(req.body.executeDate);
+    if (Date.now() < executeDate) {
+      await createCloudTask(expectedSecret, "advancePostOccurrenceQueue", "advancePostOccurrence", executeDate, {postId});
+      res.status(200).send("Re-enqueued");
+      return;
+    }
+    const postDoc = await firestore.collection("posts").doc(postId).get();
+    if (!postDoc.exists) {
+      res.status(200).send("Already deleted");
+      return;
+    }
+    const endDate = z.number().parse(postDoc.get("endDate"));
+    const startDate = z.number().parse(postDoc.get("startDate"));
+    const location = z.string().parse(postDoc.get("location"));
+    if (Date.now() > endDate) {
+      const occurrences = postDoc.get("occurrences") as GathrPostOccurrence[];
+      const foundIdx = z.number().refine((n) => n !== -1).parse(
+        occurrences.findIndex((o) => o.startDate === startDate && o.endDate === endDate && o.location === location)
+      );
+      if (foundIdx === occurrences.length - 1) {
+        await postDoc.ref.update({expired: 1});
+        res.status(200).send("Expired");
+      } else {
+        const newOcc = occurrences[foundIdx + 1];
+        await postDoc.ref.update({
+          startDate: newOcc.startDate,
+          endDate: newOcc.endDate,
+          location: newOcc.location,
+        });
+        res.status(200).send("Advanced");
+      }
+    } else {
+      res.status(200).send("Ignored");
+    }
+  } catch (e) {
+    console.error(e);
+    res.status(200).send("Terminated");
+  }
 });

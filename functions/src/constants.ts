@@ -4,7 +4,9 @@ import {getApp} from "firebase-admin/app";
 export const INSTAGRAM_APP_SECRET = defineSecret("INSTAGRAM_APP_SECRET");
 export const INSTAGRAM_WEBHOOK_VERIFY_TOKEN = defineSecret("INSTAGRAM_WEBHOOK_VERIFY_TOKEN");
 export const SMTP2GO_API_KEY = defineSecret("SMTP2GO_API_KEY");
+export const CLOUD_TASKS_KEY = defineSecret("CLOUD_TASKS_KEY");
 export const PROJECT_ID = getApp().options.projectId as string;
+export const PROJECT_LOCATION = "us-central1";
 
 export const appConstants = {
   INSTAGRAM_CLIENT_ID: "1289896682181359",

@@ -1,8 +1,9 @@
 import {AuthData} from "firebase-functions/tasks";
 import * as admin from "firebase-admin";
 import {BaseMessage} from "firebase-admin/lib/messaging/messaging-api";
-import {TIMEZONE_MAPPINGS} from "./constants";
+import {PROJECT_ID, PROJECT_LOCATION, TIMEZONE_MAPPINGS} from "./constants";
 import {PubSub} from "@google-cloud/pubsub";
+import {CloudTasksClient} from "@google-cloud/tasks";
 
 export const pubsub = new PubSub();
 export const firestore = admin.firestore();
@@ -192,4 +193,11 @@ export const checkIsLicensed = async (authObj: AuthData) => {
   } else {
     throw new Error("Domain is not authorized");
   }
+};
+
+export const cloudTasksClient = new CloudTasksClient();
+export const getCloudTaskPath = (client: CloudTasksClient, queueName: string, taskName: string) => {
+  const parentPath = client.queuePath(PROJECT_ID, PROJECT_LOCATION, queueName);
+  const taskPath = client.taskPath(PROJECT_ID, PROJECT_LOCATION, queueName, taskName);
+  return {parentPath, taskPath};
 };
