@@ -11,23 +11,48 @@ import {z} from "zod";
 import qrcode = require("qrcode-generator");
 import {onMessagePublished} from "firebase-functions/pubsub";
 
-const sendAttendanceFormMail = async (authObj: AuthData, formId: string, title: string, api_key: string | undefined) => {
+const sendAttendanceFormMail = async (authObj: AuthData, postId: string, title: string, occurrences: GathrPostOccurrence[], api_key: string | undefined) => {
   if (!api_key) {
     throw new Error("Undefined SMTP API key");
   }
-  const gathrFormUrl = `https://getgathr.app/app/home?formId=${formId}`;
-  const qr = qrcode(6, "M"); // code type 6 with medium
-  qr.addData(gathrFormUrl);
-  qr.make();
-  const pngData: string = qr.createDataURL(8, 16).replace("image/gif", "image/png");
+  const tz = getUserTimeZone(authObj);
+  const cleanedTitle = title.toLowerCase().replaceAll(" ", "-");
+  const qrSections: string[] = [];
+  const attachments: { filename: string; fileblob: string; mimetype: string; cid: string }[] = [];
+  occurrences.forEach((occ) => {
+    const gathrFormUrl = `https://getgathr.app/app/home?postId=${postId}&occurrenceId=${occ.occurrenceId}`;
+    const qr = qrcode(6, "M"); // code type 6 with medium
+    qr.addData(gathrFormUrl);
+    qr.make();
+    const pngData: string = qr.createDataURL(8, 16).replace("image/gif", "image/png");
+    const dateLabel = formatDateLocal(occ.startDate, tz);
+    const fileSuffix = new Date(occ.startDate).toISOString().slice(0, 16);
+    const cid = `qr-${occ.occurrenceId}`;
+    attachments.push({
+      filename: `${cleanedTitle}-${fileSuffix}.png`,
+      fileblob: pngData.split(",")[1], // Base64 content without the data URL prefix
+      mimetype: "image/png",
+      cid,
+    });
+    qrSections.push(`
+      <div style="text-align: center; margin-bottom: 24px;">
+        <img src="cid:${cid}" alt="QR Code for ${dateLabel}" style="max-width: 100%; height: auto; display: block; margin: 0 auto;" />
+        <p style="margin-top: 8px; font-weight: bold; color: #333;">${dateLabel}${occ.location ? ` — ${occ.location}` : ""}</p>
+      </div>
+    `);
+  });
+  const multiple = occurrences.length > 1;
   const htmlContent = `
 <div style="font-family: Arial, sans-serif; max-width: 600px; margin: auto;">
-<img src="${pngData}" alt="QR Code" style="max-width: 100%; height: auto; margin-right: auto; margin-left: auto; display: block;" />
+${qrSections.join("")}
 <h2 style="margin-top: 20px;">${title} - Event Successfully Created</h2>
-<p>The QR code above can be used to automatically take attendance for your event. It has also been sent as an attachment for your convenience!</p>
+<p>The QR code${multiple ? "s" : ""} above can be used to automatically take attendance for your event${multiple ? "s" : ""}. They have also been sent as attachments for your convenience!</p>
 <p>
-  The attendance QR code also resolves to this link, in case you'd like to generate your own QR with custom styles:<br>
-  <a href="${gathrFormUrl}" target="_blank" style="color: #007bff; text-decoration: none;">${gathrFormUrl}</a>
+  Each attendance QR code resolves to its link, in case you'd like to generate your own QR with custom styles:<br>
+  ${occurrences.map((occ) => {
+    const url = `https://getgathr.app/app/home?postId=${postId}&occurrenceId=${occ.occurrenceId}`;
+    return `<a href="${url}" target="_blank" style="color: #007bff; text-decoration: none;">${url}</a><br>`;
+  }).join("")}
 </p>
 <p>Attendees who do not have Gathr installed will still be able to sign in using the QR, but will have to enter their name and email manually.</p>
 <p>
@@ -41,13 +66,7 @@ const sendAttendanceFormMail = async (authObj: AuthData, formId: string, title: 
     sender: "events@getgathr.app",
     subject: `${title} - Event Created`,
     html_body: htmlContent,
-    attachments: [
-      {
-        filename: `${title.toLowerCase().replaceAll(" ", "-")}.png`,
-        fileblob: pngData.split(",")[1], // Base64 content without the data URL prefix
-        mimetype: "image/png",
-      },
-    ],
+    attachments,
   };
   try {
     const response = await fetch("https://api.smtp2go.com/v3/email/send", {
@@ -286,7 +305,7 @@ interface PostPartialData {
 
 type OccurrenceDiff = { method: "ADD" | "REMOVE"; location: string; startDate: number; endDate: number; }[];
 
-const createUpdatePostCommon = async (req: CallableRequest): Promise<PostPartialData> => {
+const createUpdatePostCommon = async (req: CallableRequest, allowPastOccurrences: boolean): Promise<PostPartialData> => {
   const authObj = assertLoggedIn(req.auth);
   const universityDomain = getUniversityDomain(authObj);
   const mediaId = z.string().parse(req.data.mediaId);
@@ -317,7 +336,7 @@ const createUpdatePostCommon = async (req: CallableRequest): Promise<PostPartial
       location: z.string().min(1).max(200),
     }).refine((o) => o.startDate < o.endDate)
   ).min(1).refine((arr) => {
-    let dateCheck = Date.now() - 5 * 60 * 1000;
+    let dateCheck = allowPastOccurrences ? 0 : Date.now() - 5 * 60 * 1000;
     let occCheck = -1;
     for (const item of arr) {
       if (item.startDate < dateCheck) return false;
@@ -461,7 +480,7 @@ const createCloudTask = (secret: string, queue: string, handler: string, execute
 
 export const createPost = onCall({secrets: [SMTP2GO_API_KEY, CLOUD_TASKS_KEY]}, async (req) => {
   const authObj = assertLoggedIn(req.auth);
-  const postPartialData = await createUpdatePostCommon(req);
+  const postPartialData = await createUpdatePostCommon(req, false);
   const [memberDoc, orgDoc] = await Promise.all([
     firestore.collection("memberLists").doc(postPartialData.orgId).get(),
     firestore.collection("profileMappings").doc(postPartialData.orgId).get(),
@@ -502,7 +521,7 @@ export const createPost = onCall({secrets: [SMTP2GO_API_KEY, CLOUD_TASKS_KEY]}, 
       );
     }
   }
-  const sendMailPromise = PROJECT_ID === "gathr-v2-test" ? Promise.resolve() : sendAttendanceFormMail(authObj, postDoc.id, postPartialData.title, process.env.SMTP2GO_API_KEY);
+  const sendMailPromise = PROJECT_ID === "gathr-v2-test" ? Promise.resolve() : sendAttendanceFormMail(authObj, postDoc.id, postPartialData.title, postPartialData.occurrences, process.env.SMTP2GO_API_KEY);
   const occurrenceDiff = postPartialData.occurrences.map((o) => ({method: "ADD" as const, location: o.location, startDate: o.startDate, endDate: o.endDate}));
   await batch.commit();
   await Promise.all([
@@ -518,9 +537,8 @@ export const createPost = onCall({secrets: [SMTP2GO_API_KEY, CLOUD_TASKS_KEY]}, 
 
 export const updatePost = onCall({secrets: [CLOUD_TASKS_KEY]}, async (req) => {
   const authObj = assertLoggedIn(req.auth);
-  const email = z.string().parse(authObj.token.email);
   const updateMessage = z.string().max(500).parse(req.data.updateMessage);
-  const postPartialData = await createUpdatePostCommon(req);
+  const postPartialData = await createUpdatePostCommon(req, true);
   const snapshot = await firestore.collection("posts").where("mediaId", "==", postPartialData.mediaId).get();
   if (snapshot.docs.length !== 1) {
     throw new Error(`Inconsistent length ${snapshot.docs.length} found`);
@@ -593,31 +611,40 @@ export const updatePost = onCall({secrets: [CLOUD_TASKS_KEY]}, async (req) => {
     rsvpMappingSnap.forEach((d) => {
       const occurrenceId = z.number().parse(d.get("occurrenceId"));
       const changedOccItem = changedOccurrences[occurrenceId];
+      if (changedOccItem === undefined) return; // occurrence unchanged
       const recipient = z.string().parse(d.get("by"));
       if (changedOccItem[0] === "CHANGE") {
         batch.update(d.ref, {
           startDate: changedOccItem[1],
           isFresh: false,
+          status: "notResponded",
         });
         recipients.add(recipient);
       } else if (changedOccItem[0] === "REMOVE") {
         batch.delete(d.ref, {exists: true});
         recipients.add(recipient);
-      } else if (changedOccItem[0] === "ADD") {
-        recipients.add(recipient);
+      }
+    });
+    const invitees = new Set<string>();
+    rsvpMappingSnap.forEach((d) => invitees.add(z.string().parse(d.get("by"))));
+    Object.entries(changedOccurrences).forEach(([occIdStr, [method, startDate]]) => {
+      if (method !== "ADD") return;
+      const occurrenceId = Number(occIdStr);
+      invitees.forEach((invitee) => {
         batch.create(
-          firestore.collection("rsvpMappings").doc(`${postDoc.id}_${occurrenceId}_${email}`),
+          firestore.collection("rsvpMappings").doc(`${postDoc.id}_${occurrenceId}_${invitee}`),
           {
-            by: email,
+            by: invitee,
             on: postDoc.id,
             at: now,
-            startDate: changedOccItem[1],
+            startDate: startDate,
             isFresh: false,
             status: "notResponded",
             occurrenceId: occurrenceId,
           }
         );
-      }
+        recipients.add(invitee);
+      });
     });
     await batch.commit();
     await Promise.all([
@@ -864,7 +891,7 @@ export const checkin = onRequest({cors: PROJECT_ID === "gathr-v2-test" ? true : 
   const email = z.email().parse(req.body.email);
   const [postDoc, attendanceSnap] = await Promise.all([
     firestore.collection("posts").doc(postId).get(),
-    firestore.collection("attendanceMappings").where("postId", "==", postId).where("occurrenceId", "==", occurrenceId).where("email", "==", email).get(),
+    firestore.collection("attendanceMappings").where("on", "==", postId).where("occurrenceId", "==", occurrenceId).where("by", "==", email).get(),
   ]);
   if (!email.endsWith(`@${postDoc.get("universityDomain")}`)) {
     throw new Error("Invalid university domain");

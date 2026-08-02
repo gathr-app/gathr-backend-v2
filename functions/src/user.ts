@@ -1,4 +1,4 @@
-import {onCall} from "firebase-functions/https";
+import {HttpsError, onCall} from "firebase-functions/https";
 import {FieldValue} from "firebase-admin/firestore";
 import {onSchedule} from "firebase-functions/scheduler";
 
@@ -104,10 +104,21 @@ export const addEvent = onCall(async (req) => {
   const universityDomain = getUniversityDomain(authObj);
   const postDocRef = firestore.collection("posts").doc(docId);
   const postDoc = await postDocRef.get();
-  const occurrences = postDoc.get("occurrences");
-  const targetOcc = occurrences.find((o: any) => o.occurrenceId === occurrenceId);
+  if (!postDoc.exists) {
+    throw new HttpsError("not-found", `Post ${docId} does not exist`);
+  }
+  const occurrences = z.array(z.object({
+    occurrenceId: z.number(),
+    startDate: z.number(),
+    endDate: z.number(),
+    location: z.string(),
+  })).parse(postDoc.get("occurrences"));
+  const targetOcc = occurrences.find((o) => o.occurrenceId === occurrenceId);
+  if (targetOcc === undefined) {
+    throw new HttpsError("not-found", `Occurrence ${occurrenceId} does not exist on post ${docId}`);
+  }
   if (postDoc.get("universityDomain") !== universityDomain) {
-    throw new Error(`User ${email} cannot join ${docId}`);
+    throw new HttpsError("permission-denied", `User ${email} cannot join ${docId}`);
   }
   const rsvpKey = `${docId}_${occurrenceId}_${email}`;
   await firestore.collection("rsvpMappings").doc(rsvpKey).set({
@@ -115,7 +126,7 @@ export const addEvent = onCall(async (req) => {
     on: docId,
     at: Date.now(),
     occurrenceId: occurrenceId,
-    startDate: z.number().parse(targetOcc.startDate),
+    startDate: targetOcc.startDate,
     isFresh: true,
     status: rsvpMode,
   });
@@ -171,11 +182,13 @@ export const deleteUser = onCall(async (req) => {
     fcmSnapshot,
     igTokSnapshot,
     rsvpSnap,
+    attendanceSnap,
   ] = await Promise.all([
     firestore.collection("memberMappings").where("by", "==", email).get(),
     firestore.collection("fcmTokens").where("user", "==", authObj.uid).get(),
     firestore.collection("nonLicensedTokenStore").where("email", "==", authObj.token.email).get(),
     firestore.collection("rsvpMappings").where("by", "==", email).get(),
+    firestore.collection("attendanceMappings").where("by", "==", email).get(),
   ]);
   memberSnapshot.docs.forEach((doc) => {
     const on = doc.get("on");
@@ -194,6 +207,9 @@ export const deleteUser = onCall(async (req) => {
     batch.delete(doc.ref, {exists: true});
   });
   rsvpSnap.docs.forEach((doc) => {
+    batch.delete(doc.ref, {exists: true});
+  });
+  attendanceSnap.docs.forEach((doc) => {
     batch.delete(doc.ref, {exists: true});
   });
   await batch.commit();
