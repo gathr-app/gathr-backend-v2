@@ -494,15 +494,6 @@ export const createPost = onCall({secrets: [SMTP2GO_API_KEY, CLOUD_TASKS_KEY]}, 
     updateCount: 0,
     expired: 0,
   });
-  batch.create(firestore.collection("rsvps").doc(postDoc.id), {
-    accepted: [],
-    declined: [],
-    tentative: [],
-    notResponded: memberList,
-    formId: crypto.randomUUID(),
-    startDateWithEntropy: postPartialData.startDate + Math.random(), // prevent collisions during pagination
-    points: 0,
-  }); // TODO: remove compatibility
   const now = Date.now();
   for (const email of memberList) {
     for (const {occurrenceId, startDate} of postPartialData.occurrences) {
@@ -602,9 +593,10 @@ export const updatePost = onCall({secrets: [CLOUD_TASKS_KEY]}, async (req) => {
       updateCount: FieldValue.increment(1),
       expired: postPartialData.endDate < Date.now() ? 1 : 0,
     });
-    const [rsvpMappingSnap, orgDoc] = await Promise.all([
+    const [rsvpMappingSnap, orgDoc, attendanceSnap] = await Promise.all([
       firestore.collection("rsvpMappings").where("on", "==", postDoc.id).get(),
       firestore.collection("profileMappings").doc(postPartialData.orgId).get(),
+      firestore.collection("attendanceMappings").where("on", "==", postDoc.id).get(),
     ]);
     const recipients = new Set<string>();
     const now = Date.now();
@@ -645,6 +637,16 @@ export const updatePost = onCall({secrets: [CLOUD_TASKS_KEY]}, async (req) => {
         );
         recipients.add(invitee);
       });
+    });
+    const removedOccurrenceIds = new Set<number>();
+    Object.entries(changedOccurrences).forEach(([occIdStr, [method]]) => {
+      if (method === "REMOVE") removedOccurrenceIds.add(Number(occIdStr));
+    });
+    attendanceSnap.forEach((d) => {
+      const occurrenceId = z.number().parse(d.get("occurrenceId"));
+      if (removedOccurrenceIds.has(occurrenceId)) {
+        batch.delete(d.ref, {exists: true});
+      }
     });
     await batch.commit();
     await Promise.all([
