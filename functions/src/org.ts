@@ -11,50 +11,54 @@ import {z} from "zod";
 import qrcode = require("qrcode-generator");
 import {onMessagePublished} from "firebase-functions/pubsub";
 
-const sendAttendanceFormMail = async (authObj: AuthData, postId: string, title: string, occurrences: GathrPostOccurrence[], api_key: string | undefined) => {
+const sendAttendanceFormMail = async (authObj: AuthData, postId: string, title: string, occurrences: GathrPostOccurrence[], api_key: string | undefined, mode: "create" | "update" = "create") => {
   if (!api_key) {
     throw new Error("Undefined SMTP API key");
   }
   const tz = getUserTimeZone(authObj);
   const cleanedTitle = title.toLowerCase().replaceAll(" ", "-");
   const qrSections: string[] = [];
-  const attachments: { filename: string; fileblob: string; mimetype: string; cid: string }[] = [];
+  const attachments: { filename: string; fileblob: string; mimetype: string }[] = [];
   occurrences.forEach((occ) => {
     const gathrFormUrl = `https://getgathr.app/app/home?postId=${postId}&occurrenceId=${occ.occurrenceId}`;
     const qr = qrcode(6, "M"); // code type 6 with medium
     qr.addData(gathrFormUrl);
     qr.make();
-    const pngData: string = qr.createDataURL(8, 16).replace("image/gif", "image/png");
+    const gifData: string = qr.createDataURL(8, 16);
     const dateLabel = formatDateLocal(occ.startDate, tz);
-    const fileSuffix = new Date(occ.startDate).toISOString().slice(0, 16);
-    const cid = `qr-${occ.occurrenceId}`;
+    const fileSuffix = new Date(occ.startDate).toISOString().slice(0, 16).replace(":", "");
     attachments.push({
-      filename: `${cleanedTitle}-${fileSuffix}.png`,
-      fileblob: pngData.split(",")[1], // Base64 content without the data URL prefix
-      mimetype: "image/png",
-      cid,
+      filename: `${cleanedTitle}-${fileSuffix}.gif`,
+      fileblob: gifData.split(",")[1], // Base64 content without the data URL prefix
+      mimetype: "image/gif",
     });
     qrSections.push(`
       <div style="text-align: center; margin-bottom: 24px;">
-        <img src="cid:${cid}" alt="QR Code for ${dateLabel}" style="max-width: 100%; height: auto; display: block; margin: 0 auto;" />
-        <p style="margin-top: 8px; font-weight: bold; color: #333;">${dateLabel}${occ.location ? ` — ${occ.location}` : ""}</p>
+        <img src="${gifData}" alt="QR Code for ${dateLabel}" style="max-width: 100%; height: auto; display: block; margin: 0 auto;" />
+        <p style="margin-top: 8px; font-weight: bold; color: #333;">${dateLabel}${occ.location ? ` - ${occ.location}` : ""}</p>
       </div>
     `);
   });
   const multiple = occurrences.length > 1;
+  const subject = mode === "create" ? `${title} - Event Created` : `${title} - New Occurrence${multiple ? "s" : ""} Added`;
+  const heading = mode === "create" ? `${title} - Event Successfully Created` : `${title} - New Occurrence${multiple ? "s" : ""} Added`;
   const htmlContent = `
 <div style="font-family: Arial, sans-serif; max-width: 600px; margin: auto;">
 ${qrSections.join("")}
-<h2 style="margin-top: 20px;">${title} - Event Successfully Created</h2>
-<p>The QR code${multiple ? "s" : ""} above can be used to automatically take attendance for your event${multiple ? "s" : ""}. They have also been sent as attachments for your convenience!</p>
-<p>
-  Each attendance QR code resolves to its link, in case you'd like to generate your own QR with custom styles:<br>
-  ${occurrences.map((occ) => {
+<h2 style="margin-top: 20px;">${heading}</h2>
+<p>The QR code${multiple ? "s" : ""} above can be used to automatically take attendance for your event${multiple ? "s. They have" : ". It has"} also been sent as attachments for your convenience!</p>
+  <p>
+  ${multiple ? "Each attendance QR code resolves to the following links respectively, in case you'd like to generate your own QR with custom styles." : "The attendance QR code also resolves to this link, in case you'd like to generate your own QR with custom styles:"}<br>
+  ${multiple ? occurrences.map((occ) => {
     const url = `https://getgathr.app/app/home?postId=${postId}&occurrenceId=${occ.occurrenceId}`;
-    return `<a href="${url}" target="_blank" style="color: #007bff; text-decoration: none;">${url}</a><br>`;
-  }).join("")}
+    const label = `${formatDateLocal(occ.startDate, tz)}${occ.location ? ` - ${occ.location}` : ""}`;
+    return `<strong>${label}:</strong><br><a href="${url}" target="_blank" style="color: #007bff; text-decoration: none;">${url}</a><br>`;
+  }).join("") : (() => {
+    const url = `https://getgathr.app/app/home?postId=${postId}&occurrenceId=${occurrences[0].occurrenceId}`;
+    return `<a href="${url}" target="_blank" style="color: #007bff; text-decoration: none;">${url}</a>`;
+  })()}
 </p>
-<p>Attendees who do not have Gathr installed will still be able to sign in using the QR, but will have to enter their name and email manually.</p>
+<p>Attendees who do not have Gathr installed will still be able to sign in via QR, but will have to enter their name and email manually.</p>
 <p>
   You can view this event under the <strong>Create</strong> tab in the Gathr app. <br>
   For a complete overview of attendance across all your events, visit the <strong>Stats</strong> tab.
@@ -64,7 +68,7 @@ ${qrSections.join("")}
   const emailData = {
     to: [authObj.token.email],
     sender: "events@getgathr.app",
-    subject: `${title} - Event Created`,
+    subject: subject,
     html_body: htmlContent,
     attachments,
   };
@@ -162,7 +166,7 @@ export const sendMail = onCall({secrets: [SMTP2GO_API_KEY]}, async (req) => {
       to: [authObj.token.email],
       sender: "events@getgathr.app",
       subject: `${req.data.title} - Attendance`,
-      text_body: "Attendance data for this event is attached as a CSV file.",
+      text_body: "Attendance data is attached as a CSV file.",
       attachments: [
         {
           filename: `${req.data.title.toLowerCase().replaceAll(" ", "-")}.csv`,
@@ -526,7 +530,7 @@ export const createPost = onCall({secrets: [SMTP2GO_API_KEY, CLOUD_TASKS_KEY]}, 
   };
 });
 
-export const updatePost = onCall({secrets: [CLOUD_TASKS_KEY]}, async (req) => {
+export const updatePost = onCall({secrets: [CLOUD_TASKS_KEY, SMTP2GO_API_KEY]}, async (req) => {
   const authObj = assertLoggedIn(req.auth);
   const updateMessage = z.string().max(500).parse(req.data.updateMessage);
   const postPartialData = await createUpdatePostCommon(req, true);
@@ -648,9 +652,16 @@ export const updatePost = onCall({secrets: [CLOUD_TASKS_KEY]}, async (req) => {
         batch.delete(d.ref, {exists: true});
       }
     });
+    const addedOccurrences = postPartialData.occurrences.filter(
+      (o) => changedOccurrences[o.occurrenceId]?.[0] === "ADD"
+    );
+    const sendMailPromise = addedOccurrences.length === 0 || PROJECT_ID === "gathr-v2-test" ?
+      Promise.resolve() :
+      sendAttendanceFormMail(authObj, postDoc.id, postPartialData.title, addedOccurrences, process.env.SMTP2GO_API_KEY, "update");
     await batch.commit();
     await Promise.all([
       sendCreateUpdateDeleteMessage("Update", Array.from(recipients), authObj, postDoc.id, orgDoc.get("fullName"), updateMessage, newTitle, oldTitle, occurrenceDiff, rootOccurrenceDiff),
+      sendMailPromise,
       createCloudTask(process.env.CLOUD_TASKS_KEY!, "advancePostOccurrenceQueue", "advancePostOccurrence", postPartialData.endDate, {postId: postDoc.id}),
     ]);
   }
